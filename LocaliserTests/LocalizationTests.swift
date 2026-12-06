@@ -79,6 +79,26 @@ final class LocalizationTests: XCTestCase {
         }
     }
 
+    /// The owner's rule (5 December): no middle dot between two pieces of text, in any language or any target.
+    /// Use a plain phrase, a colon, a comma, the place path's "›" or separate lines instead.
+    func testNoMiddleDotSeparatesText() throws {
+        var found: [String] = []
+        for catalog in Self.catalogs {
+            let text = try String(contentsOf: Self.root.appendingPathComponent(catalog), encoding: .utf8)
+            for (number, line) in text.components(separatedBy: .newlines).enumerated() where line.contains("\u{00B7}") { found.append("\(catalog):\(number + 1)") }
+        }
+        for folder in ["Localiser", "HereaboutsWidget", "HereaboutsControls"] {
+            let base = Self.root.appendingPathComponent(folder)
+            let files = FileManager.default.enumerator(at: base, includingPropertiesForKeys: nil)?.compactMap { $0 as? URL }.filter { $0.pathExtension == "swift" } ?? []
+            XCTAssertFalse(files.isEmpty, folder)
+            for file in files {
+                let text = try String(contentsOf: file, encoding: .utf8)
+                for (number, line) in text.components(separatedBy: .newlines).enumerated() where line.contains("\u{00B7}") { found.append("\(folder)/\(file.lastPathComponent):\(number + 1)") }
+            }
+        }
+        XCTAssertEqual(found, [])
+    }
+
     func testFormatSpecifiersMatchEnglish() throws {
         for entry in try entries() {
             let english = Self.specifiers(entry.english["other"] ?? entry.english[""] ?? entry.key)

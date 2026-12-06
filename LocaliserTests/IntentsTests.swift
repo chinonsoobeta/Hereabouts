@@ -127,7 +127,7 @@ final class IntentsTests: XCTestCase {
         let boat = try store.addHome(name: "The boat")
         let deck = try store.addPlace(name: "Deck", home: boat)
         let entity = PlaceEntity(deck, severalHomes: store.hasSeveralHomes)
-        XCTAssertEqual(entity.title, "The boat · Deck")
+        XCTAssertEqual(entity.title, "The boat › Deck")
         XCTAssertEqual(entity.path, "Deck")
     }
 

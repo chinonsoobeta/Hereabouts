@@ -163,7 +163,7 @@ import StoreKitTest
         // The thing page shows when to ask for it back, and can push that a week.
         let askBack = app.staticTexts["item.askBack"]
         XCTAssertTrue(askBack.exists, app.debugDescription)
-        XCTAssertTrue(askBack.label.hasPrefix("Ask for it back · "), askBack.label)
+        XCTAssertTrue(askBack.label.hasPrefix("Ask for it back: "), askBack.label)
         let before = askBack.label
         app.buttons["item.askAgain"].tap()
         let moved = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label != %@", before), object: askBack)

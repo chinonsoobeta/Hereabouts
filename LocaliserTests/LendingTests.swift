@@ -17,7 +17,7 @@ final class LendingTests: XCTestCase {
         XCTAssertEqual(deadline.kind, .askBack)
         XCTAssertTrue(deadline.active)
         XCTAssertNotNil(deadline.reminderInput)
-        XCTAssertTrue(drill.lentLine?.hasPrefix("With Sam · since ") == true)
+        XCTAssertTrue(drill.lentLine?.hasPrefix("With Sam since ") == true)
         XCTAssertTrue(FindThingIntent.answer(for: drill).hasPrefix("You lent your Drill to Sam on "))
         XCTAssertEqual(ItemSearch.results(query: "sam", entries: store.searchIndex, archived: false).map(\.id), [drill.id])
 
