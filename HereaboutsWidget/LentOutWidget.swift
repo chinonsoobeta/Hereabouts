@@ -58,7 +58,7 @@ struct LentOutView: View {
                             Spacer(minLength: 4)
                             Text(row.person).font(.subheadline).lineLimit(1)
                         }
-                        Text([row.sinceText, row.askBackText].compactMap { $0 }.joined(separator: " · "))
+                        Text(row.askBackText ?? row.sinceText)
                             .font(.caption2).foregroundStyle(.secondary).lineLimit(1)
                     }
                 }

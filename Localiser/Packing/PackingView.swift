@@ -128,7 +128,7 @@ struct TripProgressCard: View {
             HStack(alignment: .firstTextBaseline) {
                 NotebookLine(name: trip.name, detail: String(localized: "\(packed) of \(needed) packed"))
             }
-            Text([trip.dateRange, trip.details?.nightsLabel].compactMap { $0 }.joined(separator: " · ")).font(.wbCaption).opacity(0.9)
+            Text([trip.dateRange, trip.details?.nightsLabel].compactMap { $0 }.joined(separator: ", ")).font(.wbCaption).opacity(0.9)
             ProgressView(value: fraction).tint(Theme.purpleInk).accessibilityLabel("Packing progress")
         }
         .foregroundStyle(Theme.ink)
@@ -232,16 +232,16 @@ struct AddTaskField: View {
 }
 
 extension KitEntry {
-    /// "1 · every trip", "2 per night · flying".
+    /// "Every trip: 1", "Flying trips: 2 per night".
     var ruleSummary: String {
         let amount = perDay ? String(localized: "\(unitQuantity) per day") : perNight ? String(localized: "\(unitQuantity) per night") : "\(unitQuantity)"
         let trips = switch condition {
-        case .always: String(localized: "every trip")
-        case .flying: String(localized: "flying trips")
-        case .international: String(localized: "international trips")
-        case .work: String(localized: "work trips")
+        case .always: String(localized: "Every trip")
+        case .flying: String(localized: "Flying trips")
+        case .international: String(localized: "International trips")
+        case .work: String(localized: "Work trips")
         }
-        return "\(amount) · \(trips)"
+        return String(localized: "\(trips): \(amount)")
     }
 }
 

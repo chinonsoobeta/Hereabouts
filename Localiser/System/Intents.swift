@@ -98,12 +98,12 @@ struct PlaceEntity: AppEntity {
     static var defaultQuery: PlaceQuery { PlaceQuery() }
     var id: UUID
     var path: String
-    /// With several homes, the home leads: "Mum's house · Hall › Drawer".
+    /// With several homes, the home leads: "Mum's house › Hall › Drawer".
     var title: String
     var displayRepresentation: DisplayRepresentation { DisplayRepresentation(title: "\(title)") }
     @MainActor init(_ place: Place, severalHomes: Bool) {
         id = place.id; path = place.path
-        title = severalHomes ? place.home.map { "\($0.name) · \(place.path)" } ?? place.path : place.path
+        title = severalHomes ? place.home.map { "\($0.name) › \(place.path)" } ?? place.path : place.path
     }
 }
 
@@ -142,7 +142,7 @@ struct FindThingIntent: AppIntent {
     @MainActor static func answer(for item: Belonging, severalHomes: Bool = false) -> String {
         if item.isPrivate { return String(localized: "That one's private. Open Hereabouts to see it.") }
         // With several homes, the home leads, as in PlaceEntity.
-        let path = item.place.map { place in severalHomes ? place.home.map { "\($0.name) · \(place.path)" } ?? place.path : place.path }
+        let path = item.place.map { place in severalHomes ? place.home.map { "\($0.name) › \(place.path)" } ?? place.path : place.path }
         if item.archived { return path.map { String(localized: "\(item.name) is archived. It was last in \($0).") } ?? String(localized: "\(item.name) is archived.") }
         if item.isMissing { return path.map { String(localized: "\(item.name) is marked missing. It was last in \($0).") } ?? String(localized: "\(item.name) is marked missing.") }
         // Lent: who has it and since when, not the shelf it usually lives on (owner's wording, 13 Nov).

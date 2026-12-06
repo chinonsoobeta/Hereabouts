@@ -48,9 +48,9 @@ extension Belonging {
         return deadlines.first { $0.kind == .askBack && $0.decision == .open }
     }
 
-    /// "With Sam · since 3 Oct", for lists.
+    /// "With Sam since 3 Oct", for lists.
     var lentLine: String? {
         guard isLent else { return nil }
-        return lentAt.map { String(localized: "With \(lentTo) · since \($0.formatted(.dateTime.day().month(.abbreviated)))") } ?? String(localized: "With \(lentTo)")
+        return lentAt.map { String(localized: "With \(lentTo) since \($0.formatted(.dateTime.day().month(.abbreviated)))") } ?? String(localized: "With \(lentTo)")
     }
 }

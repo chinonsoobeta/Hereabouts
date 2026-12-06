@@ -103,7 +103,7 @@ struct HomesView: View {
         let places = home.places.filter { $0.parent == nil }.count
         let things = home.items.filter { !$0.archived }.count
         if places == 0 && things == 0 { return String(localized: "Empty") }
-        return "\(String(localized: "\(places) rooms")) · \(String(localized: "\(things) things"))"
+        return "\(String(localized: "\(places) rooms")), \(String(localized: "\(things) things"))"
     }
 
     private func attempt(_ work: () throws -> Void) {

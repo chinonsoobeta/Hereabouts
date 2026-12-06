@@ -745,36 +745,36 @@
         }
       }
     },
-    "%@ · %@" : {
+    "%@: %@" : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
-            "state" : "new",
-            "value" : "%1$@ · %2$@"
+            "state" : "translated",
+            "value" : "%1$@: %2$@"
           }
         },
         "en-GB" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "%@ · %@"
+            "value" : "%@: %@"
           }
         },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "%1$@ · %2$@"
+            "value" : "%1$@: %2$@"
           }
         },
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "%1$@ · %2$@"
+            "value" : "%1$@ : %2$@"
           }
         },
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "%1$@ · %2$@"
+            "value" : "%1$@: %2$@"
           }
         }
       }
@@ -3965,30 +3965,30 @@
         }
       }
     },
-    "Ask for it back · %@" : {
+    "Ask for it back: %@" : {
       "localizations" : {
         "en-GB" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Ask for it back · %@"
+            "value" : "Ask for it back: %@"
           }
         },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Pedir que lo devuelvan · %@"
+            "value" : "Pedir que lo devuelvan: %@"
           }
         },
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Le réclamer · %@"
+            "value" : "Le réclamer : %@"
           }
         },
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Pedir de volta · %@"
+            "value" : "Pedir de volta: %@"
           }
         }
       }
@@ -20451,36 +20451,36 @@
         }
       }
     },
-    "With %@ · since %@" : {
+    "With %@ since %@" : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
-            "state" : "new",
-            "value" : "With %1$@ · since %2$@"
+            "state" : "translated",
+            "value" : "With %1$@ since %2$@"
           }
         },
         "en-GB" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "With %@ · since %@"
+            "value" : "With %@ since %@"
           }
         },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Lo tiene %1$@ · desde el %2$@"
+            "value" : "Lo tiene %1$@ desde el %2$@"
           }
         },
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Chez %1$@ · depuis le %2$@"
+            "value" : "Chez %1$@ depuis le %2$@"
           }
         },
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Com %1$@ · desde %2$@"
+            "value" : "Com %1$@ desde %2$@"
           }
         }
       }
@@ -23599,86 +23599,58 @@
         }
       }
     },
-    "every trip" : {
+    "Flying trips" : {
       "localizations" : {
         "en-GB" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "every trip"
+            "value" : "Flying trips"
           }
         },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "todos los viajes"
+            "value" : "Viajes en avión"
           }
         },
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "chaque voyage"
+            "value" : "Voyages en avion"
           }
         },
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "todas as viagens"
+            "value" : "Viagens de avião"
           }
         }
       }
     },
-    "flying trips" : {
+    "International trips" : {
       "localizations" : {
         "en-GB" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "flying trips"
+            "value" : "International trips"
           }
         },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "viajes en avión"
+            "value" : "Viajes internacionales"
           }
         },
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "voyages en avion"
+            "value" : "Voyages à l’étranger"
           }
         },
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "viagens de avião"
-          }
-        }
-      }
-    },
-    "international trips" : {
-      "localizations" : {
-        "en-GB" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "international trips"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "viajes internacionales"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "voyages à l’étranger"
-          }
-        },
-        "pt-BR" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "viagens internacionais"
+            "value" : "Viagens internacionais"
           }
         }
       }
@@ -24103,30 +24075,30 @@
         }
       }
     },
-    "work trips" : {
+    "Work trips" : {
       "localizations" : {
         "en-GB" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "work trips"
+            "value" : "Work trips"
           }
         },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "viajes de trabajo"
+            "value" : "Viajes de trabajo"
           }
         },
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "voyages pro"
+            "value" : "Voyages pro"
           }
         },
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "viagens a trabalho"
+            "value" : "Viagens a trabalho"
           }
         }
       }

@@ -307,7 +307,7 @@ struct ItemRow: View {
                 NotebookLine(name: item.name, detail: item.lentLine ?? item.place.map { String(localized: "is in \($0.path)") } ?? String(localized: "No place yet"), query: query)
                 if item.isLent, let home = item.place { Text("Usually in \(home.path)").font(.wbCaption).foregroundStyle(Theme.secondary) }
                 if showsAskBack, let day = item.openAskBack?.day {
-                    Text("Ask for it back · \(day.formatted)").font(.wbCaption).foregroundStyle((DueLabel.days(until: day) ?? 0) < 0 ? Theme.warning : Theme.ink)
+                    Text("Ask for it back: \(day.formatted)").font(.wbCaption).foregroundStyle((DueLabel.days(until: day) ?? 0) < 0 ? Theme.warning : Theme.ink)
                 }
                 if store.hasSeveralHomes, let home = item.home, home != store.currentHome { Text("At \(home.name)").font(.wbCaption).foregroundStyle(Theme.secondary) }
                 if let since = item.missingSince { Text("Missing since \(since.dayAndMonth)").font(.wbCaption).foregroundStyle(Theme.warning) }
@@ -582,7 +582,7 @@ struct ItemDetailView: View {
                             else { Stamp(text: String(localized: "At home"), tone: .done) }
                             // The canvas leads with the next date when one is close.
                             if let askBack = item.openAskBack, let days = DueLabel.days(until: askBack.day), days <= 30, let pill = DueLabel.pill(for: askBack.day) {
-                                Stamp(text: String(localized: "Ask for it back · \(pill.0)"), tone: pill.1)
+                                Stamp(text: String(localized: "Ask for it back: \(pill.0)"), tone: pill.1)
                             }
                         }
                         Text(item.name).font(.wbDisplay).foregroundStyle(Theme.ink).fixedSize(horizontal: false, vertical: true)
@@ -616,7 +616,7 @@ struct ItemDetailView: View {
                             if item.isLent, !item.archived {
                                 if let line = item.lentLine { Text(line).font(.wbCaption).foregroundStyle(Theme.ink) }
                                 if let askBack = item.openAskBack, let day = askBack.day {
-                                    Text("Ask for it back · \(day.formatted)").font(.wbCaption).foregroundStyle(Theme.ink).accessibilityIdentifier("item.askBack")
+                                    Text("Ask for it back: \(day.formatted)").font(.wbCaption).foregroundStyle(Theme.ink).accessibilityIdentifier("item.askBack")
                                 }
                                 Button("It's back") {
                                     do { try store.gotBack(item) } catch { self.error = error.plainMessage() }
@@ -645,7 +645,9 @@ struct ItemDetailView: View {
                             VStack(alignment: .leading) {
                                 Text(movement.summary)
                                 let when = movement.date.formatted(movement.date.isThisYear ? .dateTime.month().day().hour().minute() : .dateTime.year().month().day().hour().minute())
-                                Text(movement.byline.map { "\($0) · \(when)" } ?? when).font(.caption).foregroundStyle(Theme.secondary)
+                                // Who moved it and when, on separate lines (no middle dot between them).
+                                if let byline = movement.byline { Text(byline).font(.caption).foregroundStyle(Theme.secondary) }
+                                Text(when).font(.caption).foregroundStyle(Theme.secondary)
                             }
                         }
                     } header: {
