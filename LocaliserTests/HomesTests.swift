@@ -238,7 +238,7 @@ import CoreData
         store.switchHome(to: flat)
         XCTAssertTrue(store.itemsHere.isEmpty)
         XCTAssertEqual(lamp.place?.path, "Loft")
-        XCTAssertEqual(PlaceEntity(loft, severalHomes: true).title, "Mum's house \u{B7} Loft")
+        XCTAssertEqual(PlaceEntity(loft, severalHomes: true).title, "Mum's house › Loft")
         XCTAssertEqual(store.foundSuggestions(for: lamp), [loft], "Found it only offers the new home's places")
     }
 
