@@ -570,6 +570,84 @@ import StoreKitTest
         XCTAssertTrue(app.staticTexts["Bike pump"].firstMatch.waitForExistence(timeout: 5), app.debugDescription)
     }
 
+    /// A paced tour of the demo library for the App Store preview video. Runs only when asked:
+    /// `TEST_RUNNER_PREVIEW_TOUR=<folder> xcodebuild … -only-testing:LocaliserUITests/LocaliserUITests/testPreviewTour test`
+    /// The test writes `tour.ready` once the app is set up and waits for `tour.go`, so a script can start
+    /// `xcrun simctl io <device> recordVideo` first; it writes `tour.done` at the end.
+    func testPreviewTour() throws {
+        guard let path = ProcessInfo.processInfo.environment["PREVIEW_TOUR"], !path.isEmpty else { throw XCTSkip("Set TEST_RUNNER_PREVIEW_TOUR to a folder to run the preview tour") }
+        let folder = URL(fileURLWithPath: path)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        func pause(_ seconds: Double) { Thread.sleep(forTimeInterval: seconds) }
+        func slowType(_ field: XCUIElement, _ text: String) { for character in text { field.typeText(String(character)); pause(0.08) } }
+        let app = XCUIApplication()
+        app.launchArguments = ["-AppleLanguages", "(en)", "-AppleLocale", "en_US", "--ui-test-library", UUID().uuidString, "--demo-library",
+                               "--voice-transcript", "the spare charger is in the blue tin on the garage back wall"]
+        app.launch()
+        app.tabBars.buttons["Settings"].tap()
+        let turnOn = app.buttons["Turn on reminders"]
+        if turnOn.waitForExistence(timeout: 5) {
+            turnOn.tap()
+            let allow = XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons["Allow"]
+            if allow.waitForExistence(timeout: 5) { allow.tap() }
+        }
+        app.tabBars.buttons["Find"].tap()
+        let search = app.searchFields.firstMatch
+        XCTAssertTrue(search.waitForExistence(timeout: 5))
+        pause(1)
+        FileManager.default.createFile(atPath: folder.appendingPathComponent("tour.ready").path, contents: nil)
+        let go = folder.appendingPathComponent("tour.go").path
+        let deadline = Date().addingTimeInterval(120)
+        while !FileManager.default.fileExists(atPath: go), Date() < deadline { pause(0.2) }
+        pause(1.5)
+
+        // Find: search, then open what it found.
+        search.tap(); pause(0.4)
+        slowType(search, "running")
+        pause(1.2)
+        app.staticTexts["Running shoes"].firstMatch.tap()
+        pause(2.2)
+        app.navigationBars.buttons.firstMatch.tap(); pause(0.6)
+        for label in ["Close", "Cancel"] where app.buttons[label].exists { app.buttons[label].firstMatch.tap() }
+        pause(0.6)
+
+        // Say where it is.
+        let say = app.buttons["find.say"]
+        XCTAssertTrue(say.waitForExistence(timeout: 5))
+        say.tap(); pause(0.8)
+        app.buttons["voice.microphone"].tap()
+        let next = app.buttons["voice.continue"]
+        XCTAssertTrue(next.waitForExistence(timeout: 5))
+        pause(2.2)
+        next.tap()
+        XCTAssertTrue(app.textFields["item.name"].waitForExistence(timeout: 5))
+        if app.keyboards.firstMatch.exists { app.keyboards.buttons.matching(NSPredicate(format: "label IN {'return', 'Return', 'done', 'Done'}")).firstMatch.tap() }
+        pause(2.4)
+        app.buttons["Cancel"].firstMatch.tap(); pause(0.4)
+        let discard = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Discard'")).firstMatch
+        if discard.waitForExistence(timeout: 1) { discard.tap() }
+        pause(0.6)
+
+        // Lending.
+        app.tabBars.buttons["Lent out"].tap(); pause(1.2)
+        app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Cordless drill'")).firstMatch.tap()
+        XCTAssertTrue(app.staticTexts["item.askBack"].waitForExistence(timeout: 5))
+        pause(2.8)
+
+        // Packing.
+        app.tabBars.buttons["Trips"].tap(); pause(1)
+        app.staticTexts["1 of 8 packed"].tap()
+        XCTAssertTrue(app.navigationBars["Ski trip"].waitForExistence(timeout: 5))
+        pause(2.6)
+
+        // Places.
+        app.tabBars.buttons["Places"].tap(); pause(1)
+        app.staticTexts["Garage"].firstMatch.tap()
+        XCTAssertTrue(app.navigationBars["Garage"].waitForExistence(timeout: 5))
+        pause(3)
+        FileManager.default.createFile(atPath: folder.appendingPathComponent("tour.done").path, contents: nil)
+    }
+
     /// Store and design-review screenshots from the demo library. Runs only when asked:
     /// `TEST_RUNNER_STORE_SHOTS=<folder> xcodebuild … -only-testing:LocaliserUITests/LocaliserUITests/testStoreScreenshots test`
     func testStoreScreenshots() throws {
