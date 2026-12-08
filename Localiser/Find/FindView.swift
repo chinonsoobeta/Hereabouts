@@ -1,3 +1,4 @@
+import StoreKit
 import SwiftUI
 import PhotosUI
 import AppIntents
@@ -551,6 +552,7 @@ struct ItemEditor: View {
 
 struct ItemDetailView: View {
     @Environment(LocaliserStore.self) private var store
+    @Environment(\.requestReview) private var requestReview
     @Environment(\.dismiss) private var dismiss
     let item: Belonging
     var putAway = false
@@ -619,7 +621,7 @@ struct ItemDetailView: View {
                                     Text("Ask for it back: \(day.formatted)").font(.wbCaption).foregroundStyle(Theme.ink).accessibilityIdentifier("item.askBack")
                                 }
                                 Button("It's back") {
-                                    do { try store.gotBack(item) } catch { self.error = error.plainMessage() }
+                                    do { try store.gotBack(item); ReviewPrompt.askIfDue(thingCount: store.activeItemCount, using: requestReview) } catch { self.error = error.plainMessage() }
                                 }.buttonStyle(PrimaryButtonStyle()).accessibilityIdentifier("item.back")
                                 askButtons(item)
                             } else if item.isMissing, !item.archived {
@@ -736,6 +738,7 @@ struct ItemDetailView: View {
 /// The sheets a thing opens, presented from the root of the window.
 struct ItemSheetView: View {
     @Environment(LocaliserStore.self) private var store
+    @Environment(\.requestReview) private var requestReview
     @Environment(WindowState.self) private var ui
     let sheet: ItemSheet
     @State private var error: String?
@@ -755,7 +758,7 @@ struct ItemSheetView: View {
             case .found:
                 PlaceChooser(selection: Binding(get: { nil }, set: { id in
                     let place = store.places.first { $0.id == id }
-                    do { try store.found(item, at: place); ui.foundNote = (item.id, Movement.foundSentence(place)) } catch { self.error = error.plainMessage() }
+                    do { try store.found(item, at: place); ui.foundNote = (item.id, Movement.foundSentence(place)); ReviewPrompt.askIfDue(thingCount: store.activeItemCount, using: requestReview) } catch { self.error = error.plainMessage() }
                 }), noneTitle: String(localized: "No place yet"), suggested: store.foundSuggestions(for: item), title: String(localized: "Where was it?"), home: item.home)
                 .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { ui.itemSheet = nil } } }
                 .alert("Couldn't update", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) { Button("OK") { error = nil } } message: { Text(error ?? "") }

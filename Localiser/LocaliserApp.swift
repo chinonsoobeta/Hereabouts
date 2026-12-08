@@ -500,6 +500,7 @@ struct RootView: View {
             open(link)
             QuickActions.shared.link = nil
         }
+        .onChange(of: scenePhase, initial: true) { _, value in if value == .active { ReviewPrompt.noteActiveDay() } }
         .onChange(of: scenePhase) { _, value in
             if value == .active { store.catchUp(); Task { await pro.refresh(); await backUpIfDue() } }
         }

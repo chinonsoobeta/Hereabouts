@@ -98,6 +98,7 @@ struct LibrarySettingsView: View {
             Section {
                 Button("Show the introduction again", systemImage: "play.rectangle") { seenOnboarding = false }
                 NavigationLink(value: SettingsPage.feedback) { Label("Send feedback", systemImage: "text.bubble") }.accessibilityIdentifier("settings.feedback")
+                Link(destination: ReviewPrompt.writeReviewURL) { Label("Rate Hereabouts", systemImage: "star") }.accessibilityIdentifier("settings.rate")
                 Link(destination: Support.supportPage) { Label("Help and support", systemImage: "questionmark.circle") }
                 Link(destination: Support.privacy) { Label("Privacy Policy", systemImage: "hand.raised") }
                 Link(destination: Support.terms) { Label("Terms of Use", systemImage: "doc.plaintext") }

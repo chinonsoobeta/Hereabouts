@@ -16,6 +16,9 @@ enum Support {
     /// Where Send feedback posts a note; the site emails it to support (Server/feedback).
     static var feedbackURL: URL { URL(string: value("HereaboutsFeedbackURL", "https://feedback.hereaboutsapp.com/"))! }
 
+    static let appStoreID = "6832324775"
+    static var shortVersion: String { Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0" }
+
     static var version: String {
         let info = Bundle.main.infoDictionary
         let short = info?["CFBundleShortVersionString"] as? String ?? "1.0"
