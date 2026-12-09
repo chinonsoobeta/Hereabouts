@@ -40,3 +40,7 @@ Notes:
 - **Sizes:** the 6.9-inch set goes in the "iPhone with Dynamic Island (large display)" slot. App Store Connect lists the 6.1/6.3-inch iPhone (1206 × 2622) as the required size, and fills it from the 6.9-inch set ("Using Existing Assets"), so one iPhone set covers every iPhone. The app runs on iPad, so the 13-inch iPad set (2064 × 2752) is required too, and App Store Connect scales it down for smaller iPads. App Store Connect also has an iPhone Duo slot, which takes 2853 × 2007 (landscape) or 2007 × 2853.
 
 `night-review/` holds the same five screens in dark mode, downscaled, for checking against the night board. They are not for the store.
+
+## App preview
+
+`Preview/iphone-preview.mp4` is the iPhone app preview (886 × 1920, 30 fps, 28 seconds, with a silent stereo track), recorded 7 December 2026 on the iPhone 18 Pro Max simulator from the demo library: search, a thing's place, Say where, lending, a trip and a room. `testPreviewTour` drives the app at a viewing pace and waits for `tour.go`, so `xcrun simctl io <device> recordVideo` can start first; the recording is then cut to 28 seconds and scaled to 886 × 1920.
