@@ -648,6 +648,69 @@ import StoreKitTest
         FileManager.default.createFile(atPath: folder.appendingPathComponent("tour.done").path, contents: nil)
     }
 
+    /// The footage for the Reddit ad (Docs/Marketing/REDDIT_VIDEO.md): one spare charger is said, kept, then found.
+    /// Like the preview tour it waits for `tour.go`, so the recording can start first. Runs only when asked:
+    /// `TEST_RUNNER_AD_TOUR=<folder> xcodebuild … -only-testing:LocaliserUITests/LocaliserUITests/testAdTour test`
+    func testAdTour() throws {
+        guard let path = ProcessInfo.processInfo.environment["AD_TOUR"], !path.isEmpty else { throw XCTSkip("Set TEST_RUNNER_AD_TOUR to a folder to run the ad tour") }
+        let folder = URL(fileURLWithPath: path)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        func pause(_ seconds: Double) { Thread.sleep(forTimeInterval: seconds) }
+        let app = XCUIApplication()
+        app.launchArguments = ["-AppleLanguages", "(en)", "-AppleLocale", "en_US", "--ui-test-library", UUID().uuidString, "--demo-library",
+                               "--voice-transcript", "the spare charger is in the blue tin on the garage back wall"]
+        app.launch()
+        app.tabBars.buttons["Settings"].tap()
+        let turnOn = app.buttons["Turn on reminders"]
+        if turnOn.waitForExistence(timeout: 5) {
+            turnOn.tap()
+            let allow = XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons["Allow"]
+            if allow.waitForExistence(timeout: 5) { allow.tap() }
+        }
+        app.tabBars.buttons["Find"].tap()
+        let say = app.buttons["find.say"]
+        XCTAssertTrue(say.waitForExistence(timeout: 5))
+        pause(1)
+        FileManager.default.createFile(atPath: folder.appendingPathComponent("tour.ready").path, contents: nil)
+        let go = folder.appendingPathComponent("tour.go").path
+        let deadline = Date().addingTimeInterval(120)
+        while !FileManager.default.fileExists(atPath: go), Date() < deadline { pause(0.2) }
+        pause(1.5)
+
+        // Say where it is, take the new place it heard, and keep it.
+        say.tap(); pause(0.8)
+        app.buttons["voice.microphone"].tap()
+        let next = app.buttons["voice.continue"]
+        XCTAssertTrue(next.waitForExistence(timeout: 5))
+        pause(1.6)
+        next.tap()
+        XCTAssertTrue(app.textFields["item.name"].waitForExistence(timeout: 5))
+        if app.keyboards.firstMatch.exists { app.keyboards.buttons.matching(NSPredicate(format: "label IN {'return', 'Return', 'done', 'Done'}")).firstMatch.tap() }
+        pause(1.4)
+        let newPlace = app.buttons["voice.newPlace"]
+        XCTAssertTrue(newPlace.waitForExistence(timeout: 5))
+        newPlace.tap()
+        let chosen = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value ENDSWITH 'Back wall › Blue tin'"), object: app.buttons["place.picker"])
+        XCTAssertEqual(XCTWaiter.wait(for: [chosen], timeout: 5), .completed)
+        pause(2.2)
+        let save = app.buttons["item.save"]
+        save.tap()
+        XCTAssertTrue(save.waitForNonExistence(timeout: 5), "Saving the spare charger closes the sheet")
+        pause(1.5)
+
+        // Find it again, then open it to show the whole path.
+        let search = app.searchFields.firstMatch
+        XCTAssertTrue(search.waitForExistence(timeout: 5))
+        search.tap(); pause(0.5)
+        search.typeText("charger")
+        let found = app.staticTexts["Spare charger"].firstMatch
+        XCTAssertTrue(found.waitForExistence(timeout: 5))
+        pause(2.0)
+        found.tap()
+        pause(3.0)
+        FileManager.default.createFile(atPath: folder.appendingPathComponent("tour.done").path, contents: nil)
+    }
+
     /// Store and design-review screenshots from the demo library. Runs only when asked:
     /// `TEST_RUNNER_STORE_SHOTS=<folder> xcodebuild … -only-testing:LocaliserUITests/LocaliserUITests/testStoreScreenshots test`
     func testStoreScreenshots() throws {
