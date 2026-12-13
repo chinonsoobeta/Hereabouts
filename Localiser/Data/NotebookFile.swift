@@ -176,7 +176,8 @@ struct HistoryLedger {
         let outside = transactions.filter { $0.author != reader }
         for transaction in outside { context.mergeChanges(fromContextDidSave: transaction.objectIDNotification()) }
         ledger.record(last.token, at: last.timestamp, for: reader)
-        if !outside.isEmpty { try refresh() }
+        // What another process changed may be the very things Undo would put back, so the chance to undo ends here.
+        if !outside.isEmpty { forgetUndo(); try refresh() }
         return outside.count
     }
 
@@ -192,7 +193,6 @@ struct HistoryLedger {
         do {
             if mergingOutside { try mergeOutsideChanges(ledger: ledger) }
             try refresh()
-            isStale = false
         } catch { isStale = true }
     }
 

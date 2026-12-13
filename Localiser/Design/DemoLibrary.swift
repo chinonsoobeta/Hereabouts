@@ -60,6 +60,33 @@ enum DemoLibrary {
         store.switchHome(to: first)
     }
 
+    /// What the store screenshots show on top of the sample library: several chargers, a tin deep in the garage, and a trip
+    /// that's nearly packed. `--store-demo`, or `--store-demo-before` for the one that writes the spare charger down.
+    @MainActor static func addStoreThings(_ store: LocaliserStore, spareCharger: Bool) throws {
+        guard !store.items.contains(where: { $0.name == "Phone charger" }) else { return }
+        func add(_ name: String, _ path: String, aliases: String = "", isPrivate: Bool = false, daysAgo: Int) throws {
+            let thing = try store.addItem(name: name, place: try store.place(forPath: path), aliases: aliases, isPrivate: isPrivate)
+            let day = Calendar.current.date(byAdding: .day, value: -daysAgo, to: .now) ?? .now
+            thing.createdAt = day; thing.confirmedAt = day
+        }
+        try add("Birth certificate", "Office › Filing cabinet", isPrivate: true, daysAgo: 200)
+        try add("Sunglasses", "Hall closet", daysAgo: 120)
+        try add("Tape measure", "Garage › Back wall › Blue tin", daysAgo: 90)
+        try add("Spare batteries", "Garage › Back wall › Blue tin", daysAgo: 60)
+        try add("Travel charger", "Office › Left drawer", daysAgo: 45)
+        try add("Phone charger", "Bedroom › Drawer 3", daysAgo: 30)
+        if spareCharger { try add("Spare charger", "Garage › Back wall › Blue tin", aliases: "USB-C adapter", daysAgo: 12) }
+        if let first = store.currentHome, let cabin = store.homes.first(where: { $0.name == "Cabin" }) {
+            store.switchHome(to: cabin)
+            try add("Camera charger", "Pantry › Travel box", daysAgo: 70)
+            store.switchHome(to: first)
+        }
+        guard let trip = store.trips.first else { return }
+        for entry in trip.entries where entry.item?.name != "Base layers" { try store.pack(entry, count: entry.requiredCount) }
+        if let locked = trip.tasks.first(where: { $0.title == "Lock doors" }) { try store.checkTask(locked, checked: true) }
+        try store.save()
+    }
+
     /// hereabouts://demo/item/<name> and hereabouts://demo/place/<name>: the link to the thing or place with that name.
     @MainActor static func link(for url: URL, in store: LocaliserStore) -> AppLink? {
         guard url.scheme == "hereabouts", url.host() == "demo" else { return nil }

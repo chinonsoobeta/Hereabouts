@@ -25,6 +25,8 @@ struct LocaliserApp: App {
                 UserDefaults.standard.removeObject(forKey: ItemEditor.lastPlaceKey)
                 UserDefaults.standard.removeObject(forKey: Home.nameKey)
                 UserDefaults.standard.removeObject(forKey: LocaliserStore.currentHomeKey)
+                UserDefaults.standard.removeObject(forKey: Rituals.recapKey)
+                UserDefaults.standard.removeObject(forKey: Rituals.stocktakeKey)
             }
             if arguments.contains("--show-onboarding") { UserDefaults.standard.set(false, forKey: OnboardingView.seenKey) }
             if let index = arguments.firstIndex(of: "--open-ritual"), arguments.indices.contains(index + 1) {
@@ -36,7 +38,12 @@ struct LocaliserApp: App {
             #if DEBUG
             if url != nil, ProcessInfo.processInfo.arguments.contains("--demo-library") { try MainActor.assumeIsolated { try DemoLibrary.seed(store) } }
             if url != nil, ProcessInfo.processInfo.arguments.contains("--second-home") { try MainActor.assumeIsolated { try DemoLibrary.addSecondHome(store) } }
+            if url != nil, let index = ProcessInfo.processInfo.arguments.firstIndex(where: { $0.hasPrefix("--store-demo") }) {
+                let before = ProcessInfo.processInfo.arguments[index] == "--store-demo-before"
+                try MainActor.assumeIsolated { try DemoLibrary.addStoreThings(store, spareCharger: !before) }
+            }
             #endif
+            Rituals.settleChoices(alreadyInUse: UserDefaults.standard.bool(forKey: OnboardingView.seenKey) || MainActor.assumeIsolated { !store.items.isEmpty })
             IntentLibrary.store = store
             _store = State(initialValue: store); loadFailure = nil
         }
@@ -114,12 +121,12 @@ enum AppTab: Hashable, CaseIterable { case find, places, packing, lent, settings
 
 /// Where the window is. The compact layout shows five tabs; the wide layout also lists each place, trip and kit.
 enum Destination: Hashable {
-    case find, search, places, place(UUID), trips, trip(UUID), kit(UUID), lent, settings
+    case find, search, allThings, places, place(UUID), trips, trip(UUID), kit(UUID), lent, settings
 
     /// The tab this destination belongs to, which is all the compact layout can show.
     var tab: AppTab {
         switch self {
-        case .find, .search: .find
+        case .find, .search, .allThings: .find
         case .places, .place: .places
         case .trips, .trip, .kit: .packing
         case .lent: .lent
@@ -127,9 +134,10 @@ enum Destination: Hashable {
         }
     }
 
-    /// Picking a tab keeps a place, trip or kit that is already open in it.
+    /// Picking a tab keeps a place, trip or kit that is already open in it. Find is always Find: All things has a row of its
+    /// own, and a shortcut or a reminder that asks for Find needs the screen that answers it.
     init(tab: AppTab, keeping current: Destination) {
-        if current.tab == tab { self = current; return }
+        if current.tab == tab, tab != .find { self = current; return }
         switch tab {
         case .find: self = .find
         case .places: self = .places
@@ -144,7 +152,7 @@ enum Destination: Hashable {
 enum PlaceRoute: Hashable { case place(UUID), item(UUID) }
 
 /// A page pushed in Settings, kept in the window state so a fold doesn't send you back to the list.
-enum SettingsPage: Hashable { case pro, homes, leaving, feedback, acknowledgements }
+enum SettingsPage: Hashable { case pro, homes, backups, backupPhotos, feedback, acknowledgements }
 
 /// The sheets a thing opens. They are presented from the root, so they stay open when the layout changes.
 enum ItemSheet: Hashable, Identifiable {
@@ -161,9 +169,9 @@ enum LentRoute: Hashable { case item(UUID) }
 /// A trip or kit pushed on the Trips tab. The window keeps the path, so a fold can carry it to the wide layout and back.
 enum TripRoute: Hashable { case trip(UUID), kit(UUID) }
 
-/// The place editors, presented from the root so what was typed in them survives a fold.
+/// The place editors and "Move things here", presented from the root so what was typed in them survives a fold.
 enum PlaceSheet: Hashable, Identifiable {
-    case edit(UUID), addInside(UUID)
+    case edit(UUID), addInside(UUID), moveHere(UUID)
     var id: Self { self }
 }
 
@@ -197,7 +205,16 @@ enum PackingSheet: Hashable, Identifiable {
     var findItem: UUID?
     var query = ""
     var showArchived = false
-    var putAway = false
+    /// What All things is showing.
+    var all = AllThings()
+    /// All things is open over Find on the compact layout. The wide layout has it in the sidebar.
+    var showingAll = false
+    /// Choosing where the things picked in All things go.
+    var choosingMove = false
+    /// The place picked there, held until the chooser has gone and anything missing can be asked about.
+    var movePick: PendingMove?
+    /// Things dropped on a place or picked in All things, about to move.
+    var moving: PendingMove?
     var newThing: NewThing?
     var speaking = false
     /// What the voice sheet heard, held until the sheet has gone and New thing can open.
@@ -235,8 +252,8 @@ enum PackingSheet: Hashable, Identifiable {
     /// Whether the wide layout's sidebar is showing. Find draws its own Add a thing bar only when it isn't.
     var sidebar = NavigationSplitViewVisibility.all
 
-    /// Whether a sheet that the window itself presents is open.
-    var sheetOpen: Bool { newThing != nil || speaking || addingPlace || choosingLend || ritual != nil || itemSheet != nil || placeSheet != nil || packingSheet != nil || upgrading || texting != nil }
+    /// Whether a sheet that the window itself presents is open, or is about to be.
+    var sheetOpen: Bool { newThing != nil || spoken != nil || lendPick != nil || speaking || addingPlace || choosingLend || ritual != nil || itemSheet != nil || placeSheet != nil || packingSheet != nil || upgrading || texting != nil || choosingMove || movePick != nil || moving != nil }
 
     var tab: AppTab {
         get { destination.tab }
@@ -280,6 +297,22 @@ enum PackingSheet: Hashable, Identifiable {
         guard wide, let place = store.places.first(where: { $0.id == id }) else { tab = .places; store.openedPlace = id; return }
         if let home = place.home, home != store.currentHome { store.switchHome(to: home) }
         reveal(inside: place, fromLabel: true)
+    }
+
+    /// A trip opened from its reminder, as it is now, in that trip's home: the window moves to it if it is another home's.
+    /// A trip that has been deleted, or a reminder that doesn't say which trip it was for, opens the list.
+    func openTrip(_ id: UUID?, wide: Bool, in store: LocaliserStore) {
+        guard let trip = store.trips.first(where: { $0.id == id }) else { destination = .trips; tripsPath = []; return }
+        if let home = trip.home, home != store.currentHome { store.switchHome(to: home) }
+        if wide { destination = .trip(trip.id) } else { destination = .trips; tripsPath = [.trip(trip.id)] }
+    }
+
+    /// Closes the thing open beside All things when its list is changed to one it isn't in. Anything else leaves it open, even
+    /// finding a missing thing while only missing ones are listed.
+    func dropExcluded(in store: LocaliserStore) {
+        guard let id = selectedItem, let item = store.items.first(where: { $0.id == id }) else { return }
+        let home = all.home(in: store)
+        if !all.filter.includes(item) || (home != nil && item.home != home) { selectedItem = nil }
     }
 
     /// The compact Places stack for what the wide layout has open: the room, the places pushed in it, the places down to the thing, then the thing.
@@ -359,7 +392,10 @@ enum PackingSheet: Hashable, Identifiable {
         case .kit(let id) where !store.kitsHere.contains { $0.id == id }: destination = .trips
         default: break
         }
-        if let id = selectedItem {
+        // All things can list every home's things, so there only a deleted one goes.
+        if destination == .allThings || showingAll {
+            if let id = selectedItem, !store.items.contains(where: { $0.id == id && !$0.isDeleted }) { selectedItem = nil }
+        } else if let id = selectedItem {
             if let item = store.items.first(where: { $0.id == id }), !item.isDeleted, store.itemsHere.contains(item) {
                 if case .place(let placeID) = destination, item.place?.topLevel.id != placeID { selectedItem = nil }
             } else { selectedItem = nil }
@@ -390,7 +426,7 @@ enum PackingSheet: Hashable, Identifiable {
         // An editor stays only while what it edits is still there.
         if let sheet = placeSheet {
             switch sheet {
-            case .edit(let id), .addInside(let id): if !store.places.contains(where: { $0.id == id }) { placeSheet = nil }
+            case .edit(let id), .addInside(let id), .moveHere(let id): if !store.places.contains(where: { $0.id == id }) { placeSheet = nil }
             }
         }
         switch packingSheet {
@@ -419,7 +455,8 @@ struct RootView: View {
             if wide { wideLayout } else { compactTabs }
         }
         .tint(Theme.purpleInk)
-        .overlay(alignment: .bottom) { UndoDeletionToast() }
+        .overlay(alignment: .bottom) { UndoToast() }
+        .movesThings($ui.moving) { ui.all.picking = false; ui.all.picked = [] }
         .fullScreenCover(isPresented: Binding(get: { !seenOnboarding }, set: { if !$0 { seenOnboarding = true } })) {
             OnboardingView { seenOnboarding = true }.environment(pro)
         }
@@ -430,12 +467,13 @@ struct RootView: View {
         .sheet(isPresented: $ui.choosingLend, onDismiss: { if let id = ui.lendPick { ui.itemSheet = .lend(id); ui.lendPick = nil } }) {
             NavigationStack { LendChooser { ui.lendPick = $0; ui.choosingLend = false } }
         }
+        .sheet(isPresented: $ui.choosingMove, onDismiss: { if let pick = ui.movePick { ui.moving = pick; ui.movePick = nil } }) { NavigationStack { moveChooser } }
         .sheet(item: $ui.itemSheet) { sheet in
             NavigationStack { ItemSheetView(sheet: sheet) }
         }
         .sheet(item: $ui.placeSheet) { sheet in NavigationStack { placeEditor(sheet) } }
         .sheet(item: $ui.packingSheet) { sheet in NavigationStack { packingEditor(sheet) } }
-        .sheet(isPresented: $ui.upgrading) { NavigationStack { ProView() } }
+        .sheet(isPresented: $ui.upgrading) { NavigationStack { ProView(reason: .things) } }
         // Messages' compose sheet is its own navigation controller, so it isn't put in a NavigationStack.
         .sheet(item: $ui.texting) { note in MessageComposer(body: note.body) { ui.texting = nil }.ignoresSafeArea() }
         .sheet(item: $ui.ritual) { ritual in
@@ -447,15 +485,11 @@ struct RootView: View {
             }
         }
         .task { await pro.observeTransactions() }
-        .task { await pro.refresh(); await backUpIfDue() }
+        .task { await pro.refresh() }
+        .task { await backUpIfDue() }
         .onChange(of: store.revision, initial: true) { _, _ in reminders.store = store; reminders.refresh(store.deadlines); reminders.refreshRituals(store); Spotlight.index(store); ui.dropStaleSelection(in: store) }
-        .onChange(of: reminders.openedRitual) { _, ritual in
-            switch ritual {
-            case "trip": ui.tab = .packing; reminders.openedRitual = nil
-            case .some: ui.tab = .find
-            case nil: break
-            }
-        }
+        .onChange(of: reminders.openedRitual, initial: true) { _, _ in openRitual() }
+        .onChange(of: ui.sheetOpen) { _, open in if !open { openRitual() } }
         .onChange(of: store.openedItem) { _, id in
             guard let id else { return }
             ui.openThing(id, wide: wide, in: store)
@@ -479,6 +513,9 @@ struct RootView: View {
         .onChange(of: wide) { _, nowWide in
             // A place, thing, trip or kit open on one layout is open on the other.
             switch ui.destination.tab {
+            case .find:
+                if nowWide, ui.showingAll { ui.showingAll = false; ui.destination = .allThings }
+                else if !nowWide, ui.destination == .allThings { ui.destination = .find; ui.showingAll = true }
             case .places: if nowWide { ui.adopt(ui.placesPath, in: store) } else { ui.placesPath = ui.routes(in: store) }
             case .packing: if nowWide { ui.adoptTrips(ui.tripsPath, in: store) } else { ui.tripsPath = ui.tripRoutes() }
             default: break
@@ -515,6 +552,16 @@ struct RootView: View {
         .environment(pro)
         .environment(self.ui)
         .focusedSceneValue(\.windowShortcuts, shortcuts)
+    }
+
+    /// Opens what a recap, check or trip reminder is about. A trip waits until an open sheet has gone: opening one can move
+    /// to another home, and what's half written in an editor belongs to this one.
+    private func openRitual() {
+        guard let ritual = reminders.openedRitual else { return }
+        guard ritual == "trip" else { ui.tab = .find; return }
+        guard !ui.sheetOpen else { return }
+        ui.openTrip(reminders.openedTrip, wide: wide, in: store)
+        reminders.openedRitual = nil; reminders.openedTrip = nil
     }
 
     /// The keyboard shortcuts do nothing while anything is presented over the window: one of its own sheets, the
@@ -582,7 +629,19 @@ struct RootView: View {
         switch sheet {
         case .edit(let id): if let place = store.places.first(where: { $0.id == id }) { PlaceEditor(place: place) }
         case .addInside(let id): if let parent = store.places.first(where: { $0.id == id }) { PlaceEditor(parent: parent) }
+        case .moveHere(let id): if let place = store.places.first(where: { $0.id == id }) { MoveThingsSheet(place: place) }
         }
+    }
+
+    /// Where the things picked in All things go: a place in their home. Nothing is chosen until one is tapped.
+    @ViewBuilder private var moveChooser: some View {
+        // Every one that was picked when this opened: one that has gone since is said when they move.
+        let picked = Array(ui.all.picked), home = store.items.first { ui.all.picked.contains($0.id) }?.home
+        PlaceChooser(selection: Binding(get: { LocaliserModel.missingID }, set: { ui.movePick = PendingMove(ids: picked, placeID: $0) }),
+                     suggested: store.recentPlaces(in: home), suggestedTitle: String(localized: "Recent"),
+                     title: picked.count == 1 ? String(localized: "Move 1 thing") : String(localized: "Move \(picked.count) things"), home: home,
+                     typedNew: { ui.movePick = PendingMove(ids: picked, newPath: $0) })
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { ui.choosingMove = false } } }
     }
 
     @ViewBuilder private func packingEditor(_ sheet: PackingSheet) -> some View {
@@ -629,7 +688,8 @@ struct RootView: View {
 
     private func row(_ destination: Destination, _ title: String, _ symbol: String, count: Int? = nil) -> some View {
         HStack {
-            Label(title, systemImage: symbol).environment(\.symbolVariants, .none)
+            // Its own colours: the system turns a selected row's words white while the sidebar has the keyboard, over lilac.
+            Label { Text(title).foregroundStyle(Theme.ink) } icon: { Image(systemName: symbol).foregroundStyle(Theme.purpleInk) }.environment(\.symbolVariants, .none)
             if let count { Spacer(minLength: 8); Text("\(count)").foregroundStyle(Theme.secondary) }
         }
         .tag(destination)
@@ -645,8 +705,9 @@ struct RootView: View {
     private func placeRow(_ place: Place) -> some View {
         row(.place(place.id), place.name, PlaceTile.symbol(for: place.name), count: place.activeItemCount)
             .dropDestination(for: ThingDrag.self) { drops, _ in
-                do { return try store.moveDropped(drops.map(\.id), to: place) > 0 }
-                catch { return false }
+                guard let move = store.move(dropping: drops.flatMap(\.ids), on: place) else { return false }
+                ui.moving = move
+                return true
             } isTargeted: { over in
                 if over { dropTarget = place.id } else if dropTarget == place.id { dropTarget = nil }
             }
@@ -658,6 +719,7 @@ struct RootView: View {
         return List(selection: Binding(get: { ui.destination }, set: { if let destination = $0 { ui.destination = destination } })) {
             row(.search, String(localized: "Search"), "magnifyingglass")
             row(.find, String(localized: "Find"), "house")
+            row(.allThings, String(localized: "All things"), "list.bullet", count: store.itemsHere.filter { !$0.archived }.count)
             row(.trips, String(localized: "Trips"), "suitcase")
             row(.lent, String(localized: "Lent out"), "arrow.uturn.right", count: store.lentItems.isEmpty ? nil : store.lentItems.count)
             row(.settings, String(localized: "Settings"), "gear")
@@ -697,6 +759,7 @@ struct RootView: View {
         @Bindable var ui = ui
         switch ui.destination {
         case .find, .search: NavigationStack { FindView() }
+        case .allThings: WideAllThingsView()
         case .places: NavigationStack { PlacesView() }
         case .place(let id):
             if let place = store.placesHere.first(where: { $0.id == id }) { WidePlaceView(place: place).id(id) }
@@ -749,28 +812,18 @@ struct WidePlaceView: View {
                 .frame(minWidth: split ? Self.thingsWidth : 0, maxWidth: split ? Self.thingsWidth : .infinity)
                 if split {
                     Divider()
-                    detail.frame(maxWidth: .infinity)
+                    PickedThingView().frame(maxWidth: .infinity)
                 }
             }
         }
         .environment(\.picksThingsBeside, true)
     }
-
-    @ViewBuilder private var detail: some View {
-        if let selected {
-            NavigationStack { ItemDetailView(item: selected) }.id(selected.id)
-        } else {
-            LibraryEmptyState(title: String(localized: "Pick a thing"), systemImage: "shippingbox", description: String(localized: "It opens here."))
-                .frame(maxWidth: .infinity, maxHeight: .infinity).background(Theme.ground)
-        }
-    }
 }
 
 extension RootView {
-    /// Pro's weekly backup, when a week has passed. It runs when the app opens.
+    /// The weekly backup, when a week has passed. It runs when the app opens, for everyone.
     func backUpIfDue() async {
-        guard pro.unlocked else { return }
-        _ = await AutomaticBackups(folder: await AutomaticBackups.resolveFolder(), isPro: pro.unlocked).runIfDue(store: store)
+        _ = await AutomaticBackups(folder: await AutomaticBackups.folder(for: store)).runIfDue(store: store)
     }
 
     func open(_ link: AppLink) {

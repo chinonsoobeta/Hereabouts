@@ -19,34 +19,44 @@ struct LibrarySettingsView: View {
     @Environment(\.horizontalSizeClass) private var sizeClass
     @AppStorage(ReminderService.showNamesKey) private var showItemNames = true
     @AppStorage(OnboardingView.seenKey) private var seenOnboarding = true
-    @AppStorage(Rituals.recapKey) private var recapOn = true
-    @AppStorage(Rituals.stocktakeKey) private var stocktakeOn = true
+    @AppStorage(Rituals.recapKey) private var recapOn = false
+    @AppStorage(Rituals.stocktakeKey) private var stocktakeOn = false
     @AppStorage(AutomaticBackups.enabledKey) private var automaticBackups = true
     @AppStorage(AutomaticBackups.lastKey) private var lastBackupTime = 0.0
     @AppStorage(AutomaticBackups.failedKey) private var backupFailedTime = 0.0
+    @AppStorage(AutomaticBackups.contentsKey) private var lastBackupContents = ""
+    /// Nil until a backup is made that says where it went.
+    @AppStorage(AutomaticBackups.localKey) private var lastBackupIsLocal: Bool?
+    @State private var backingUp = false
+    @State private var photosChosen = AutomaticBackups.savedSelection()
 
     private var coverageSummary: String {
         switch reminders.permission {
         case "Enabled", "Quiet delivery":
-            let count = reminders.scheduled.count
+            let count = reminders.scheduled.count + reminders.scheduledRituals
             return String(localized: "You have \(count) reminders scheduled on this iPhone.")
         case "Disabled in Settings": return String(localized: "Notifications are off for Hereabouts, so reminders can't reach you.")
         default: return String(localized: "Turn on reminders so Hereabouts can tell you before a date passes.")
         }
     }
 
+    /// "Unlimited. Paid once.", or "Free, 9 of 25 things".
+    private var planSummary: String {
+        pro.standing?.summary ?? String(localized: "Free, \(store.activeItemCount) of \(CreationKind.item.freeLimit) things")
+    }
+
     var body: some View {
         SheetList {
             if store.isStale {
                 Section {
-                    Label("Hereabouts couldn't refresh your notebook. Close the app and open it again. Nothing has been deleted.", systemImage: "exclamationmark.triangle")
+                    Label("Hereabouts couldn't refresh your notebook. Close the app and open it again.", systemImage: "exclamationmark.triangle")
                         .foregroundStyle(Theme.warning).fixedSize(horizontal: false, vertical: true)
                 }
             }
             Section {
                 NavigationLink(value: SettingsPage.pro) {
-                    NotebookLine(name: String(localized: "Hereabouts Pro"), detail: pro.standing?.summary ?? String(localized: "Free plan, \(store.activeItemCount) of \(CreationKind.item.freeLimit) things"))
-                }.accessibilityLabel(String(localized: "Hereabouts Pro")).accessibilityValue(pro.standing?.summary ?? String(localized: "Free plan, \(store.activeItemCount) of \(CreationKind.item.freeLimit) things"))
+                    NotebookLine(name: String(localized: "Hereabouts Unlimited"), detail: planSummary)
+                }.accessibilityLabel(String(localized: "Hereabouts Unlimited")).accessibilityValue(planSummary).accessibilityIdentifier("settings.unlimited")
             }
             Section {
                 NavigationLink(value: SettingsPage.homes) {
@@ -64,36 +74,43 @@ struct LibrarySettingsView: View {
                 } else {
                     Button("Turn on reminders", systemImage: "bell.badge") { Task { await reminders.enable() } }
                 }
-                if let problem = reminders.problem { Text(problem.message).font(.wbCaption).foregroundStyle(Theme.warning).fixedSize(horizontal: false, vertical: true) }
+                if let problem = reminders.problem ?? (reminders.ritualFailed ? .notSet : nil) { Text(problem.message).font(.wbCaption).foregroundStyle(Theme.warning).fixedSize(horizontal: false, vertical: true) }
                 Toggle("Show names in reminders", isOn: $showItemNames)
                     .onChange(of: showItemNames) { _, _ in reminders.refresh(store.deadlines); reminders.refreshRituals(store) }
-                Toggle("Sunday recap", isOn: $recapOn)
+                Toggle(isOn: $recapOn) { OptionLabel(title: String(localized: "Sunday recap"), detail: String(localized: "Sundays at \(Rituals.time(Rituals.recapHour))")) }
+                    .accessibilityIdentifier("settings.recap")
                     .onChange(of: recapOn) { _, _ in reminders.refreshRituals(store) }
-                Toggle("Monthly check", isOn: $stocktakeOn)
+                Toggle(isOn: $stocktakeOn) { OptionLabel(title: String(localized: "Monthly check"), detail: String(localized: "First Saturday of the month at \(Rituals.time(Rituals.stocktakeHour))")) }
+                    .accessibilityIdentifier("settings.monthlyCheck")
                     .onChange(of: stocktakeOn) { _, _ in reminders.refreshRituals(store) }
             } header: { Text("Reminders") }
               footer: { Text(showItemNames ? "Anyone who sees your Lock Screen can read the thing's name." : "Reminders won't show the thing's name.").font(.wbCaption).foregroundStyle(Theme.pencil) }
             Section {
-                if pro.unlocked {
-                    Toggle("Automatic backups", isOn: $automaticBackups)
-                    Text(lastBackupTime > 0 ? "Last backup \(Date(timeIntervalSince1970: lastBackupTime).formatted(.relative(presentation: .named)))" : "Your first backup is saved soon after you open the app.")
-                        .font(.wbCaption).foregroundStyle(Theme.pencil)
-                    if automaticBackups, backupFailedTime > 0 {
-                        Text("Your last automatic backup didn't save. Hereabouts tries again tomorrow. Check there's space in iCloud Drive or on this iPhone.")
-                            .font(.wbCaption).foregroundStyle(Theme.warning).fixedSize(horizontal: false, vertical: true)
-                    }
-                } else {
-                    NavigationLink(value: SettingsPage.pro) {
-                        NotebookLine(name: String(localized: "Automatic backups"), detail: String(localized: "Pro saves a copy of your notebook every week."))
-                    }
+                Toggle("Automatic backups", isOn: $automaticBackups)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(lastBackupTime > 0 ? "Last backup \(Date(timeIntervalSince1970: lastBackupTime).formatted(.relative(presentation: .named)))" : "Your first backup is saved soon after you write something down.")
+                    if lastBackupTime > 0, !lastBackupContents.isEmpty { Text(lastBackupContents) }
+                    if lastBackupTime > 0, let lastBackupIsLocal { Text(lastBackupIsLocal ? "On this iPhone" : "In iCloud Drive").accessibilityIdentifier("settings.backupPlace") }
+                }.font(.wbCaption).foregroundStyle(Theme.pencil).fixedSize(horizontal: false, vertical: true)
+                if backupFailedTime > 0 {
+                    Text("Your last backup didn't save. Check there's space in iCloud Drive or on this iPhone, then try again.")
+                        .font(.wbCaption).foregroundStyle(Theme.warning).fixedSize(horizontal: false, vertical: true)
                 }
-            } header: { Text("Backups") }
-              footer: { if pro.unlocked { Text("Your backups go to iCloud Drive, or this iPhone if it's off. You keep the newest five.").font(.wbCaption).foregroundStyle(Theme.pencil) } }
+                Button { backUpNow() } label: { Label(backingUp ? "Backing up…" : "Back up now", systemImage: "arrow.clockwise.icloud") }
+                    .disabled(backingUp || AutomaticBackups.isEmpty(store)).accessibilityIdentifier("settings.backUpNow")
+                if !photos.isEmpty {
+                    NavigationLink(value: SettingsPage.backupPhotos) {
+                        NotebookLine(name: String(localized: "Photos in your backups"), detail: String(localized: "\(photosChosen.intersection(photos).count) of \(photos.count)"))
+                    }.accessibilityIdentifier("settings.backupPhotos")
+                }
+                NavigationLink(value: SettingsPage.backups) { Label("Restore, export or erase", systemImage: "tray.and.arrow.down") }.accessibilityIdentifier("settings.backups")
+            } header: { Text("Backups and export") }
+              footer: {
+                Text("A copy of your notebook every week, free. Your backups go to iCloud Drive, or this iPhone if it's off. You keep the newest five. Photos are only included if you choose them.")
+                    .font(.wbCaption).foregroundStyle(Theme.pencil).fixedSize(horizontal: false, vertical: true)
+              }
             Section {
-                NavigationLink("Take your notebook with you.", value: SettingsPage.leaving).accessibilityIdentifier("settings.leaving")
-            } header: { Text("Leaving") }
-            Section {
-                Label("Your notebook is saved on this iPhone. With Pro, weekly backups go to your own iCloud Drive. You don't need an account. There's no advertising or analytics.", systemImage: "lock.shield")
+                Label("Your notebook is saved on this iPhone, and weekly backups go to your own iCloud Drive if it's on. You don't need an account. There's no advertising or analytics.", systemImage: "lock.shield")
             } header: { Text("Privacy") }
             Section {
                 Button("Show the introduction again", systemImage: "play.rectangle") { seenOnboarding = false }
@@ -112,11 +129,13 @@ struct LibrarySettingsView: View {
         .frame(maxWidth: sizeClass == .regular ? FindView.readingWidth : .infinity)
         .frame(maxWidth: .infinity)
         .groundBackground().navigationTitle("Settings").navigationBarTitleDisplayMode(.inline)
+        .onAppear { photosChosen = AutomaticBackups.savedSelection() }
         .navigationDestination(for: SettingsPage.self) { page in
             switch page {
             case .pro: ProView(showsClose: false).toolbarVisibility(.hidden, for: .tabBar)
             case .homes: HomesView().toolbarVisibility(.hidden, for: .tabBar)
-            case .leaving: LeavingView().toolbarVisibility(.hidden, for: .tabBar)
+            case .backups: BackupsView().toolbarVisibility(.hidden, for: .tabBar)
+            case .backupPhotos: BackupFilesView().toolbarVisibility(.hidden, for: .tabBar)
             case .feedback: FeedbackView().toolbarVisibility(.hidden, for: .tabBar)
             case .acknowledgements: AcknowledgementsView().toolbarVisibility(.hidden, for: .tabBar)
             }
@@ -124,7 +143,33 @@ struct LibrarySettingsView: View {
     }
 }
 
-struct LeavingView: View {
+private extension LibrarySettingsView {
+    var photos: Set<UUID> { Set(store.items.filter { $0.photo != nil }.map(\.id)) }
+
+    /// Saves to the same folder the weekly backup uses. What happened shows in the lines above the button.
+    func backUpNow() {
+        backingUp = true
+        Task {
+            _ = await AutomaticBackups(folder: await AutomaticBackups.folder(for: store)).run(store: store)
+            backingUp = false
+        }
+    }
+}
+
+/// A switch's name with what it does underneath.
+struct OptionLabel: View {
+    let title: String
+    let detail: String
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(title).font(.wbBody).foregroundStyle(Theme.ink)
+            Text(detail).font(.wbCaption).foregroundStyle(Theme.pencil)
+        }.fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+/// Copies to keep, ways back from one, and starting again.
+struct BackupsView: View {
     @Environment(LocaliserStore.self) private var store
     @Environment(\.dismiss) private var dismiss
     @State private var selectedFiles = AutomaticBackups.savedSelection()
@@ -133,7 +178,11 @@ struct LeavingView: View {
     @State private var exportType = UTType.json
     @State private var exporting = false
     @State private var importing = false
-    @State private var pendingRestore: LibraryBackup?
+    /// The saved backup on its way, which can take a while from iCloud. Asking for anything else forgets it, so it never
+    /// turns up under a question about another one.
+    @State private var opening: SavedBackup.ID?
+    /// The backup being asked about, and the photos in the notebook now that it would replace or drop.
+    @State private var restoring: (file: LibraryBackup, photosLost: Int)?
     @State private var confirmingRestore = false
     @State private var confirmErase = false
     @State private var erasing = false
@@ -141,14 +190,14 @@ struct LeavingView: View {
     @State private var error: String?
     @State private var notice: String?
 
-    private var libraryIsEmpty: Bool { store.items.isEmpty && store.places.isEmpty && store.deadlines.isEmpty && store.kits.isEmpty && store.trips.isEmpty }
-    private var retainedFileCount: Int { store.items.filter { $0.photo != nil }.count }
+    private var libraryIsEmpty: Bool { store.isEmptyForRestore }
+    private var photos: Set<UUID> { Set(store.items.filter { $0.photo != nil }.map(\.id)) }
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
-                Text("Take your notebook with you.").font(.wbDisplay).foregroundStyle(Theme.ink).accessibilityAddTraits(.isHeader)
-                Text("Your notebook stays on this iPhone, apart from copies you save and, with Pro, weekly backups to your own iCloud Drive. You can keep a copy in a format you can open anywhere.").font(.wbBody).foregroundStyle(Theme.ink)
+                Text("Keep your notebook safe.").font(.wbDisplay).foregroundStyle(Theme.ink).accessibilityAddTraits(.isHeader)
+                Text("Your notebook stays on this iPhone, apart from copies you save and weekly backups to your own iCloud Drive if it's on. You can keep a copy in a format you can open anywhere.").font(.wbBody).foregroundStyle(Theme.ink)
                 SectionHeading(title: String(localized: "Keep a copy"))
                 VStack(spacing: 0) {
                     Button { prepareBackup() } label: {
@@ -157,42 +206,35 @@ struct LeavingView: View {
                     Button { prepareCSV() } label: {
                         optionLabel(String(localized: "Export a spreadsheet"), String(localized: "Save a list of things and places. Open it in Numbers, Excel or another app."), "tablecells")
                     }.accessibilityLabel("Export a spreadsheet")
-                    NavigationLink { BackupFilesView(selectedFiles: $selectedFiles) } label: {
-                        optionLabel(String(localized: "Photos and documents to include"), selectedFiles.isEmpty ? String(localized: "None selected") : String(localized: "\(selectedFiles.count) of \(retainedFileCount) selected"), "photo.on.rectangle")
-                    }.accessibilityLabel("Photos and documents to include")
+                    NavigationLink { BackupFilesView() } label: {
+                        optionLabel(String(localized: "Photos in your backups"), selectedFiles.isEmpty ? String(localized: "None selected") : String(localized: "\(selectedFiles.intersection(photos).count) of \(photos.count) selected"), "photo.on.rectangle")
+                    }.accessibilityLabel("Photos in your backups")
+                }.buttonStyle(.plain)
+                SectionHeading(title: String(localized: "Restore"))
+                VStack(spacing: 0) {
                     Button { importing = true } label: {
                         optionLabel(String(localized: "Restore from a backup"), String(localized: "Restore your notebook from a saved copy."), "arrow.counterclockwise")
                     }.accessibilityLabel("Restore from a backup")
+                    ForEach(savedBackups) { backup in
+                        Button { Task { await chooseSaved(backup) } } label: {
+                            optionLabel(backup.date.formatted(date: .abbreviated, time: .shortened), opening == backup.id ? String(localized: "Opening…") : backup.isLocal ? String(localized: "On this iPhone") : String(localized: "In iCloud Drive"), "clock.arrow.circlepath")
+                        }.accessibilityLabel("Restore the backup from \(backup.date.formatted(date: .abbreviated, time: .shortened))")
+                    }
                 }.buttonStyle(.plain)
-                if !savedBackups.isEmpty {
-                    SectionHeading(title: String(localized: "Saved automatically"))
-                    VStack(spacing: 0) {
-                        ForEach(savedBackups) { backup in
-                            Button { Task { await chooseSaved(backup) } } label: {
-                                optionLabel(backup.date.formatted(date: .abbreviated, time: .shortened), String(localized: "Restore this backup."), "clock.arrow.circlepath")
-                            }.accessibilityLabel("Restore the backup from \(backup.date.formatted(date: .abbreviated, time: .shortened))")
-                        }
-                    }.buttonStyle(.plain)
-                }
-                Text("A backup holds your places, things, history, dates, kits and trips. You choose which photos and documents to include. Backups aren't encrypted. Anyone with the file can read it. Save it somewhere private, like iCloud Drive or Files on this iPhone.")
+                Text("A backup holds your places, things, history, dates, kits and trips. You choose which photos to include. Backups aren't encrypted. Anyone with the file can read it. Save it somewhere private, like iCloud Drive or Files on this iPhone.")
                     .font(.wbCaption).foregroundStyle(Theme.pencil).fixedSize(horizontal: false, vertical: true)
                 SectionHeading(title: String(localized: "Erase your notebook"))
                 Button(role: .destructive) { confirmErase = true } label: {
                     optionLabel(String(localized: "Erase this notebook"), String(localized: "You'll erase this notebook on your iPhone. You'll confirm twice. Your saved backups stay where you put them."), "trash")
                 }.buttonStyle(.plain).foregroundStyle(Theme.amber).accessibilityLabel("Erase this notebook")
                 if let notice { Label(notice, systemImage: "checkmark.circle").font(.wbBody).foregroundStyle(Theme.green) }
-                StickyNote {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("You can restore your notebook from a backup if you come back.").font(.wbQuote)
-                        Text("You didn't create an account, so there's nothing to close.").font(.wbCaption)
-                    }.foregroundStyle(Theme.ink)
-                }
                 Button("Back to Settings") { dismiss() }.buttonStyle(SoftButtonStyle())
             }.padding(20)
         }
-        .background(Theme.paper).navigationTitle("Leaving").navigationBarTitleDisplayMode(.inline)
-        .task { savedBackups = await AutomaticBackups.savedEverywhere() }
-        .onChange(of: selectedFiles) { _, ids in AutomaticBackups.saveSelection(ids) }
+        .background(Theme.paper).navigationTitle("Backups and export").navigationBarTitleDisplayMode(.inline)
+        .task { savedBackups = await AutomaticBackups.savedEverywhere(for: store) }
+        .onChange(of: importing || exporting || confirmErase) { _, asked in if asked { opening = nil } }
+        .onAppear { selectedFiles = AutomaticBackups.savedSelection() }
         .fileExporter(isPresented: $exporting, document: document, contentType: exportType, defaultFilename: exportType == .json ? String(localized: "Hereabouts backup \(Date.now.formatted(.iso8601.year().month().day()))") : String(localized: "Hereabouts things")) { result in
             switch result { case .success: notice = exportType == .json ? String(localized: "Backup saved.") : String(localized: "Spreadsheet saved."); case .failure(let failure): error = failure.plainMessage(or: exportType == .json ? .backupNotSaved : .spreadsheetNotSaved) }
             document = nil
@@ -205,20 +247,21 @@ struct LeavingView: View {
                 let size = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
                 guard size <= LibraryBackup.maximumBytes else { throw LocaliserError.invalidBackup(String(localized: "Choose a backup under 200 MB.")) }
                 let file = try LibraryBackup.decoded(Data(contentsOf: url))
-                try store.validateBackup(file)
-                pendingRestore = file; confirmingRestore = true
+                try confirm(file)
             } catch { self.error = error.plainMessage(or: .backupNotOpened) }
         }
-        .alert("Restore backup?", isPresented: $confirmingRestore) {
-            Button("Cancel", role: .cancel) { pendingRestore = nil }
+        .alert("Restore backup?", isPresented: $confirmingRestore, presenting: restoring) { asked in
+            Button("Cancel", role: .cancel) { restoring = nil }
             if libraryIsEmpty {
-                Button("Restore") { restore(replacing: false) }
+                Button("Restore") { restore(asked.file, replacing: false) }
             } else {
-                Button("Erase and restore", role: .destructive) { restore(replacing: true) }
+                Button("Erase and restore", role: .destructive) { restore(asked.file, replacing: true) }
             }
-        } message: {
-            let summary = String(localized: "\(pendingRestore?.contents ?? String(localized: "A backup")), saved \(pendingRestore?.createdAt.formatted(date: .abbreviated, time: .shortened) ?? String(localized: "on an unknown date")).")
-            Text(libraryIsEmpty ? summary : summary + " " + String(localized: "This replaces the notebook on this phone. If anything goes wrong, it stays exactly as it is."))
+        } message: { asked in
+            let summary = String(localized: "\(asked.file.contents), saved \(asked.file.createdAt.formatted(date: .abbreviated, time: .shortened)).")
+            let replaces = String(localized: "This replaces the notebook on this phone. If anything goes wrong, it stays exactly as it is.")
+            // Photos are only in a backup when they were chosen, so a full one can still bring back less than it replaces.
+            Text([summary, libraryIsEmpty ? nil : replaces, asked.photosLost == 0 ? nil : String(localized: "\(asked.photosLost) photos in your notebook now aren't in this backup. You'll lose them.")].compactMap { $0 }.joined(separator: " "))
         }
         .confirmationDialog("Erase this notebook?", isPresented: $confirmErase, titleVisibility: .visible) {
             Button("Continue to erase", role: .destructive) { erasePhrase = ""; erasing = true }
@@ -227,7 +270,7 @@ struct LeavingView: View {
             TextField("Type ERASE", text: $erasePhrase).textInputAutocapitalization(.characters)
             Button("Cancel", role: .cancel) { erasePhrase = "" }
             Button("Erase", role: .destructive) {
-                do { try store.resetLibrary(); Spotlight.clear(); selectedFiles = []; notice = String(localized: "Notebook erased.") } catch { self.error = error.plainMessage() }
+                do { try store.resetLibrary(); Spotlight.clear(); selectedFiles = []; AutomaticBackups.saveSelection([]); notice = String(localized: "Notebook erased.") } catch { self.error = error.plainMessage() }
             }.disabled(erasePhrase != "ERASE")
         } message: { Text("This can't be undone without a backup. Type ERASE to confirm.") }
         .alert("Couldn't finish that", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) { Button("OK") { error = nil } } message: { Text(error ?? "") }
@@ -243,19 +286,24 @@ struct LeavingView: View {
         }.frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).card(padding: 12).contentShape(Rectangle())
     }
 
-    private func restore(replacing: Bool) {
-        defer { pendingRestore = nil }
-        do {
-            if let pendingRestore { try store.restore(pendingRestore, replacingExisting: replacing); notice = String(localized: "Backup restored.") }
-        } catch { self.error = error.plainMessage(or: .notRestored) }
+    private func restore(_ file: LibraryBackup, replacing: Bool) {
+        restoring = nil
+        do { try store.restore(file, replacingExisting: replacing); notice = String(localized: "Backup restored.") }
+        catch { self.error = error.plainMessage(or: .notRestored) }
+    }
+    /// Checks a backup, works out what it would cost once, and asks.
+    private func confirm(_ file: LibraryBackup) throws {
+        try store.validateBackup(file)
+        restoring = (file, file.photosMissing(from: store.items)); confirmingRestore = true
     }
     /// A saved backup goes through the same check and confirmation as one chosen from Files.
     private func chooseSaved(_ backup: SavedBackup) async {
-        do {
-            let file = try await AutomaticBackups.load(backup)
-            try store.validateBackup(file)
-            pendingRestore = file; confirmingRestore = true
-        } catch { self.error = error.plainMessage(or: .backupNotOpened) }
+        opening = backup.id
+        let loaded: Result<LibraryBackup, Error>
+        do { loaded = .success(try await AutomaticBackups.load(backup)) } catch { loaded = .failure(error) }
+        guard opening == backup.id else { return }
+        opening = nil
+        do { try confirm(loaded.get()) } catch { self.error = error.plainMessage(or: .backupNotOpened) }
     }
     private func prepareCSV() {
         exportType = .commaSeparatedText; document = LibraryExportDocument(data: Data(store.inventoryCSV().utf8)); exporting = true
@@ -266,15 +314,15 @@ struct LeavingView: View {
     }
 }
 
-/// Chooses which photos and kept documents go into the next backup.
+/// Chooses which photos go into the next backups.
 struct BackupFilesView: View {
     @Environment(LocaliserStore.self) private var store
-    @Binding var selectedFiles: Set<UUID>
+    @State private var selectedFiles = AutomaticBackups.savedSelection()
     private var photos: [Belonging] { store.items.filter { $0.photo != nil } }
     var body: some View {
         SheetForm {
             if photos.isEmpty {
-                Text("No photos or kept documents yet.").foregroundStyle(Theme.secondary)
+                Text("No photos yet.").foregroundStyle(Theme.secondary)
             } else {
                 Section {
                     Button(selectedFiles.isEmpty ? "Include all" : "Include none") {
@@ -287,7 +335,8 @@ struct BackupFilesView: View {
             }
         }
         .tint(Theme.purple)
-        .groundBackground().navigationTitle("Files to include").navigationBarTitleDisplayMode(.inline)
+        .onChange(of: selectedFiles) { _, ids in AutomaticBackups.saveSelection(ids) }
+        .groundBackground().navigationTitle("Photos in your backups").navigationBarTitleDisplayMode(.inline)
     }
     private func toggle(_ id: UUID, title: String) -> some View {
         Toggle(title, isOn: Binding(get: { selectedFiles.contains(id) }, set: { if $0 { selectedFiles.insert(id) } else { selectedFiles.remove(id) } }))

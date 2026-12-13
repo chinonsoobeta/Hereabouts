@@ -81,6 +81,24 @@ final class LendingTests: XCTestCase {
         XCTAssertTrue(store.deadlines.isEmpty)
     }
 
+    /// A reminder for today comes this evening once this morning has gone, so choosing today never means no reminder.
+    func testAskingForItBackTodayStillRemindsToday() throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try XCTUnwrap(TimeZone(identifier: "America/Vancouver"))
+        let today = try XCTUnwrap(CalendarDay(stored: "2026-12-11"))
+        func at(_ hour: Int) throws -> Date { try XCTUnwrap(today.date(calendar: calendar, hour: hour)) }
+        XCTAssertEqual(ReminderPlan.askBackHour(on: today, now: try at(8), calendar: calendar), 9)
+        XCTAssertEqual(ReminderPlan.askBackHour(on: today, now: try at(9), calendar: calendar), 18)
+        XCTAssertNil(ReminderPlan.askBackHour(on: today, now: try at(18), calendar: calendar), "Too late today, so tomorrow is the first day offered")
+        XCTAssertEqual(ReminderPlan.askBackHour(on: try XCTUnwrap(today.adding(days: 1)), now: try at(22), calendar: calendar), 9)
+        // Whatever hour it gives is one the reminder plan keeps.
+        for now in [8, 12, 17] {
+            let hour = try XCTUnwrap(ReminderPlan.askBackHour(on: today, now: try at(now), calendar: calendar))
+            let input = ReminderInput(id: UUID(), day: today, kind: .askBack, leadDays: 0, hour: hour, enabled: true, archived: false, decision: .open)
+            XCTAssertEqual(ReminderPlan.candidates([input], now: try at(now), calendar: calendar).count, 1, "Lent at \(now)")
+        }
+    }
+
     func testAskBackReminderWording() throws {
         let store = try LocaliserStore(inMemory: true)
         let drill = try store.addItem(name: "Drill")

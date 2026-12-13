@@ -87,18 +87,20 @@ import CoreData
         return clean
     }
 
-    private func insertHome(named name: String) -> HomeRecord {
+    /// A new home that isn't saved yet.
+    func insertHome(named name: String) -> HomeRecord {
         let home = NSEntityDescription.insertNewObject(forEntityName: "Home", into: context) as! HomeRecord
         home.id = UUID(); home.name = name; home.createdAt = .now
         return home
     }
 
     /// Notebooks from before homes, and restored older backups, get one home named as before.
-    /// Anything without a home joins its place's home, or the first home.
-    func ensureHomes(saving: Bool = true) throws {
+    /// Anything without a home joins its place's home, or the first home. Returns the homes there are now, oldest first.
+    @discardableResult func ensureHomes(saving: Bool = true) throws -> [HomeRecord] {
         let request = NSFetchRequest<HomeRecord>(entityName: "Home")
         request.sortDescriptors = [NSSortDescriptor(key: "createdAt", ascending: true)]
-        let first = try context.fetch(request).first ?? insertHome(named: Home.name)
+        let found = try context.fetch(request)
+        let first = found.first ?? insertHome(named: Home.name)
         let orphan = NSPredicate(format: "home == nil")
         func orphans<T: NSManagedObject>(_ entity: String) throws -> [T] {
             let request = NSFetchRequest<T>(entityName: entity); request.predicate = orphan
@@ -113,5 +115,6 @@ import CoreData
         for kit in try orphans("Kit") as [Kit] { kit.home = first }
         for trip in try orphans("TripRecord") as [TripRecord] { trip.home = first }
         if saving, context.hasChanges { try context.save() }
+        return found.isEmpty ? [first] : found
     }
 }

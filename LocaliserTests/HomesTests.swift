@@ -69,6 +69,9 @@ import CoreData
         XCTAssertEqual(try store.place(forPath: "Hall > Hook", home: flat), hall)
         try store.addItem(name: "Umbrella", place: mumsHall)
         XCTAssertEqual(store.recentPlaces(), [mumsHall])
+        store.switchHome(to: flat)
+        XCTAssertEqual(store.recentPlaces(), [hall], "Each home's Hook stands for itself")
+        XCTAssertEqual(store.recentPlaces(in: mums), [mumsHall], "Moving another home's things offers that home's places")
     }
 
     func testMovesRecordWhoMadeThem() throws {
@@ -144,13 +147,38 @@ import CoreData
         XCTAssertFalse(target.context.hasChanges, "Nothing is left unsaved")
     }
 
+    /// Homes with nothing in them yet were still made and named by someone.
+    func testHomesWithNothingInThemAreNotReplacedWithoutAsking() throws {
+        let source = try LocaliserStore(inMemory: true)
+        try source.renameHome(XCTUnwrap(source.currentHome), to: "Cabin")
+        try source.addItem(name: "Kettle")
+        let target = try LocaliserStore(inMemory: true)
+        try target.renameHome(XCTUnwrap(target.currentHome), to: Home.defaultName)
+        XCTAssertTrue(target.isEmptyForRestore)
+        try target.renameHome(XCTUnwrap(target.currentHome), to: "The flat")
+        XCTAssertFalse(target.isEmptyForRestore, "Even a single renamed home needs the replacement warning")
+        try target.addHome(name: "The boat")
+        XCTAssertFalse(target.isEmptyForRestore)
+        XCTAssertThrowsError(try target.restore(source.backup()))
+        XCTAssertEqual(target.homes.count, 2)
+        XCTAssertEqual(Home.name, "The boat")
+        try target.restore(source.backup(), replacingExisting: true)
+        XCTAssertEqual(target.homes.count, 1); XCTAssertEqual(target.items.map(\.name), ["Kettle"])
+        XCTAssertEqual(target.currentHomeID, target.currentHome?.id)
+        XCTAssertEqual(Home.name, "Cabin", "An older backup must not bring back the replaced home's name")
+    }
+
     func testEraseLeavesOneEmptyHome() throws {
         let store = try LocaliserStore(inMemory: true)
-        try store.addHome(name: "The boat")
+        try store.renameHome(XCTUnwrap(store.currentHome), to: "9 Mill Lane")
         try store.addItem(name: "Rope")
         try store.resetLibrary()
-        XCTAssertEqual(store.homes.count, 1)
+        XCTAssertEqual(store.homes.map(\.name), [Home.defaultName], "Its name can be an address, so that's erased too")
         XCTAssertTrue(store.items.isEmpty)
+        XCTAssertNotEqual(UserDefaults.standard.string(forKey: Home.nameKey), "9 Mill Lane", "Nor is it kept for next time")
+        try store.addHome(name: "The boat")
+        try store.resetLibrary()
+        XCTAssertEqual(store.homes.map(\.name), [Home.defaultName]); XCTAssertEqual(store.currentHomeID, store.homes.first?.id)
     }
 
     func testV7LibrariesMigrateIntoOneHome() throws {

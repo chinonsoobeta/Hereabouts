@@ -13,6 +13,11 @@ import CoreData
 
     /// Records where it turned up, even when that's where it was meant to be. Finding a thing is seeing it.
     func found(_ item: Belonging, at place: Place?, on date: Date = .now) throws {
+        recordFind(item, at: place, on: date)
+        try save()
+    }
+
+    func recordFind(_ item: Belonging, at place: Place?, on date: Date = .now) {
         let movement = NSEntityDescription.insertNewObject(forEntityName: "Movement", into: context) as! Movement
         movement.id = UUID(); movement.date = date; movement.item = item; movement.kindRaw = Movement.Kind.found.rawValue; movement.by = author
         movement.fromPath = item.place?.path ?? Movement.noPlace
@@ -21,7 +26,6 @@ import CoreData
         if let home = place?.home { item.home = home }
         item.missingSince = nil
         item.confirmedAt = date
-        try save()
     }
 
     /// Where to look first: where it's meant to be, the last three places it has been, then places used lately.
@@ -38,6 +42,19 @@ import CoreData
         let recent = items.flatMap(\.movements).sorted { $0.date > $1.date }.compactMap { byPath[$0.toPath] }
         for place in recent where chosen.count < limit { add(place) }
         return Array(chosen.prefix(limit))
+    }
+}
+
+extension Belonging {
+    /// Where it is now, then where it's kept when that's somewhere else. One order everywhere, the same as Siri's answer:
+    /// missing, lent, packed, then its place.
+    var whereabouts: (now: String, kept: String?) {
+        let path = place?.path
+        if let missingSince { return (String(localized: "Missing since \(missingSince.dayAndMonth)"), path.map { String(localized: "Last in \($0)") }) }
+        let usually = path.map { String(localized: "Usually in \($0)") }
+        if let lentLine { return (lentLine, usually) }
+        if !packedTrips.isEmpty { return (String(localized: "Packed for \(packedTrips.map(\.name).joined(separator: ", "))"), usually) }
+        return (path ?? String(localized: "No place yet"), nil)
     }
 }
 

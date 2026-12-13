@@ -86,6 +86,12 @@ struct PlannedReminder: Equatable, Sendable {
 }
 
 enum ReminderPlan {
+    /// When to ask on a day: 9 in the morning, or 6 in the evening once this morning has gone. Nil when the day is over
+    /// for reminders, so no date that can't be kept is offered.
+    static func askBackHour(on day: CalendarDay, now: Date = .now, calendar: Calendar = .current) -> Int? {
+        [9, 18].first { hour in day.date(calendar: calendar, hour: hour).map { $0 > now } ?? false }
+    }
+
     static func candidates(_ inputs: [ReminderInput], now: Date = .now, calendar: Calendar = .current) -> [PlannedReminder] {
         inputs.flatMap { input -> [PlannedReminder] in
             guard input.enabled, !input.archived, input.decision == .open else { return [] }

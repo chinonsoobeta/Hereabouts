@@ -1,6 +1,6 @@
 import XCTest
 
-/// Screenshot tour of every tab, Settings, Pro and the introduction in each language, at the default
+/// Screenshot tour of every tab, Settings, Unlimited and the introduction in each language, at the default
 /// and the largest text size (M63). Runs only when TOUR_DIR is set, e.g. TEST_RUNNER_TOUR_DIR=/path xcodebuild ...
 final class LanguageTourTests: XCTestCase {
     static let languages: [(folder: String, language: String, locale: String)] = [
@@ -36,7 +36,7 @@ final class LanguageTourTests: XCTestCase {
         sleep(2); shot("1-introduction", app)
         app.terminate()
 
-        // Tabs, Settings and Pro with the demo notebook.
+        // Tabs, Settings and Unlimited with the demo notebook.
         app = launch(language, locale, size: size, extra: ["--demo-library"])
         let tabs = app.tabBars.buttons
         XCTAssertTrue(tabs.firstMatch.waitForExistence(timeout: 10))
@@ -48,7 +48,7 @@ final class LanguageTourTests: XCTestCase {
         app.swipeUp(); sleep(1); shot("6-settings-more", app)
         app.swipeUp(); app.swipeUp(); sleep(1); shot("7-settings-end", app)
         app.swipeDown(); app.swipeDown(); app.swipeDown(); app.swipeDown()
-        let pro = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Hereabouts Pro")).firstMatch
+        let pro = app.buttons["settings.unlimited"]
         if pro.waitForExistence(timeout: 5) {
             pro.tap(); sleep(2); shot("8-pro", app)
             app.swipeUp(); sleep(1); shot("9-pro-more", app)

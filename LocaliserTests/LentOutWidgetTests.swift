@@ -9,11 +9,11 @@ final class LentOutRowTests: XCTestCase {
         return calendar
     }
     private func date(_ month: Int, _ day: Int) -> Date { calendar.date(from: DateComponents(year: 2026, month: month, day: day, hour: 12))! }
-    private func record(_ name: String, to person: String = "Sam", since: Date, askBack: String? = nil, isPrivate: Bool = false) -> LentOutRecord {
-        LentOutRecord(name: name, isPrivate: isPrivate, person: person, since: since, askBackDay: askBack)
+    private func record(_ name: String, to person: String = "Sam", since: Date, askBack: String? = nil) -> LentOutRecord {
+        LentOutRecord(name: name, person: person, since: since, askBackDay: askBack)
     }
 
-    func testRowsAreNewestFirstAndStopAtTheLimit() {
+    func testRowsWithNoDateAreNewestFirstAndStopAtTheLimit() {
         let records = [record("Ladder", since: date(9, 1)), record("Drill", since: date(10, 3)), record("Tent", since: date(8, 20)),
                        record("Book", since: date(10, 20)), record("Pump", since: date(7, 4))]
         let rows = LentOutRows.rows(records, limit: 4, locale: locale, calendar: calendar)
@@ -21,11 +21,15 @@ final class LentOutRowTests: XCTestCase {
         XCTAssertEqual(LentOutRows.rows(records, locale: locale, calendar: calendar).count, 4, "Four rows is what fits")
     }
 
-    func testPrivateThingsShowAsAPrivateThing() {
-        let rows = LentOutRows.rows([record("Diary", to: "Mum", since: date(10, 3), isPrivate: true)], locale: locale, calendar: calendar)
-        XCTAssertEqual(rows.first?.title, "A private thing")
-        XCTAssertEqual(rows.first?.person, "Mum", "Who has it still shows")
-        XCTAssertFalse(rows.flatMap { [$0.title, $0.person, $0.sinceText, $0.askBackText ?? ""] }.joined().contains("Diary"))
+    /// Four newer loans never push out the one that's overdue.
+    func testWhatToAskForSoonestComesFirst() {
+        let records = [record("Book", since: date(12, 10)), record("Tent", since: date(12, 6), askBack: "2026-12-18"),
+                       record("Pump", since: date(12, 9), askBack: "not a day"), record("Charger", since: date(12, 4), askBack: "2026-12-13"),
+                       record("Ladder", since: date(11, 10), askBack: "2026-12-02"), record("Camera", since: date(12, 1), askBack: "2026-12-11")]
+        XCTAssertEqual(LentOutRows.rows(records, locale: locale, calendar: calendar).map(\.title), ["Ladder", "Camera", "Charger", "Tent"])
+        XCTAssertEqual(LentOutRows.rows(records, limit: 6, locale: locale, calendar: calendar).map(\.title).suffix(2), ["Book", "Pump"], "No date, or one that doesn't read: newest first, at the end")
+        let sameDay = [record("Saw", since: date(11, 1), askBack: "2026-12-11"), record("Drill", since: date(11, 5), askBack: "2026-12-11")]
+        XCTAssertEqual(LentOutRows.rows(sameDay, locale: locale, calendar: calendar).map(\.title), ["Drill", "Saw"])
     }
 
     func testSinceAndAskBackDatesAreWrittenForThePhone() {
@@ -60,6 +64,8 @@ final class LentOutRowTests: XCTestCase {
             try store.lend(drill, to: "Sam", askBackOn: day)
             let diary = try store.addItem(name: "Diary", isPrivate: true)
             try store.lend(diary, to: "Mum", askBackOn: nil, on: Date(timeIntervalSinceNow: -86_400))
+            let book = try store.addItem(name: "Book")
+            try store.lend(book, to: "Kim", askBackOn: nil, on: Date(timeIntervalSinceNow: -2 * 86_400))
             let back = try store.addItem(name: "Tent")
             try store.lend(back, to: "Ana", askBackOn: CalendarDay(.now))
             try store.gotBack(back)
@@ -70,12 +76,11 @@ final class LentOutRowTests: XCTestCase {
             try store.save()
         }
         let records = LentOutReader.records(at: url)
-        XCTAssertEqual(records.map(\.person), ["Sam", "Mum"], "Newest first; returned, archived and at-home things are left out")
+        XCTAssertEqual(records.map(\.person), ["Sam", "Kim"], "Newest first; returned, archived, private and at-home things are left out")
         XCTAssertEqual(records.first?.name, "Drill")
         XCTAssertEqual(records.first?.askBackDay, day.stored)
         XCTAssertNil(records.last?.askBackDay)
-        XCTAssertEqual(records.last?.isPrivate, true)
-        XCTAssertEqual(records.last?.name, "", "A private thing's name is never read out of the file")
+        XCTAssertFalse("\(records)".contains("Diary") || "\(records)".contains("Mum"), "Neither a private thing nor who has it is read out of the file")
     }
 
     func testAMissingOrUnreadableNotebookGivesNoRows() throws {

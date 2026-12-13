@@ -1,148 +1,217 @@
 import SwiftUI
 import StoreKit
 
+/// Why the Unlimited screen opened. There is one screen; only its opening lines change with the reason.
+enum UnlimitedReason: Equatable, Sendable {
+    /// Writing down a thing at the free limit.
+    case things
+    /// A second packing kit.
+    case kits
+    /// A third home.
+    case homes
+    /// Opened from Settings.
+    case general
+
+    var headline: String {
+        switch self {
+        case .things, .general: String(localized: "Make room for everything.")
+        case .kits: String(localized: "A kit for every kind of trip.")
+        case .homes: String(localized: "Every home in one notebook.")
+        }
+    }
+
+    /// What happened, in plain words. From Settings it is the owner's line. The count is only given when it's the real one:
+    /// several things at once can reach the limit early, and a notebook from before can hold more.
+    func detail(things: Int) -> String {
+        switch self {
+        case .things where things == CreationKind.item.freeLimit: String(localized: "You've written down \(things) things, as many as the free notebook holds.")
+        case .things: String(localized: "The free notebook holds \(CreationKind.item.freeLimit) things.")
+        case .kits: String(localized: "The free notebook holds one packing kit.")
+        case .homes: String(localized: "The free notebook holds two homes.")
+        case .general: String(localized: "Write down as many things as you need.")
+        }
+    }
+}
+
+/// Hereabouts Unlimited: one purchase that removes the limits on things, packing kits and homes. The price is the
+/// App Store's own, from `displayPrice`. Legacy subscribers keep their subscription and can pay once instead.
 struct ProView: View {
     @Environment(ProAccess.self) private var pro
     @Environment(LocaliserStore.self) private var store
     @Environment(\.dismiss) private var dismiss
     var showsClose = true
-    @State private var plan: ProPlan = .yearly
+    var reason: UnlimitedReason = .general
+    /// Called as soon as a purchase or restore started here unlocks. The screen that opened it carries on once this one
+    /// closes (in its `onDismiss`), however it is closed, with everything typed still in place.
+    var onUnlocked: (() -> Void)? = nil
     @State private var managing = false
+    /// A purchase or restore was started here, so an unlock that follows is this screen's to confirm.
+    @State private var asked = false
+    @State private var justUnlocked = false
+
+    private var counts: PlanCard.Counts {
+        PlanCard.Counts(things: store.activeItemCount, kits: store.kits.count, homes: store.homes.count)
+    }
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 28) {
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("Hereabouts Pro").font(.wbDisplay).foregroundStyle(Theme.ink).accessibilityAddTraits(.isHeader)
-                    Text("Write down as many things as you need.").font(.wbBody).foregroundStyle(Theme.pencil)
-                }
-                VStack(spacing: 14) {
-                    PlanCardView(card: PlanCard.make(standing: pro.standing, lapsed: pro.lapsed, counts: counts, price: currentPrice))
-                    if let standing = pro.standing { owned(standing) }
-                }
+                intro
+                if let standing = pro.standing { owned(standing) } else { offer }
                 ProComparison(onPro: pro.standing != nil)
-                if pro.standing == nil { choosing }
-                VStack(alignment: .leading, spacing: 16) {
-                    Button("Restore purchases") { Task { await pro.restorePurchases() } }.buttonStyle(SoftButtonStyle()).disabled(pro.busy)
-                    if pro.busy { ProgressView().frame(maxWidth: .infinity) }
-                    if let message = pro.message { Text(message).font(.wbCaption).foregroundStyle(Theme.ink).fixedSize(horizontal: false, vertical: true) }
-                    Text("Limits only apply when you add things. If Pro ends or you get a refund, you can still see, edit and export everything you've saved.")
-                        .font(.wbCaption).foregroundStyle(Theme.pencil).fixedSize(horizontal: false, vertical: true)
-                    FlowLayout(spacing: 18) {
-                        Link("Privacy Policy", destination: Support.privacy).frame(minWidth: 44, minHeight: 44)
-                        Link("Terms of Use", destination: Support.terms).frame(minWidth: 44, minHeight: 44)
-                        NavigationLink("Export anytime") { LeavingView() }.frame(minWidth: 44, minHeight: 44)
-                    }.font(.wbBody).foregroundStyle(Theme.purpleInk)
-                }
+                footer
             }
             .padding(20)
             // A readable column on the iPad and the Duo's inner screen.
             .frame(maxWidth: 640, alignment: .leading)
             .frame(maxWidth: .infinity)
         }
-        .background(Theme.paper).navigationTitle("Pro").navigationBarTitleDisplayMode(.inline)
+        .background(Theme.paper).navigationTitle("Unlimited").navigationBarTitleDisplayMode(.inline)
         .scrollEdgeEffectStyle(.hard, for: .top)
         .toolbar {
             if showsClose { ToolbarItem(placement: .cancellationAction) { Button("Close", systemImage: "xmark") { dismiss() }.labelStyle(.iconOnly) } }
         }
         .manageSubscriptionsSheet(isPresented: $managing)
-        .task { await pro.loadProduct(); await pro.refresh(); await pro.checkRenewingSubscription() }
+        .onChange(of: pro.unlocked) { was, now in if asked, !was, now { justUnlocked = true; onUnlocked?() } }
+        .onChange(of: pro.message) { _, message in
+            if let message { AccessibilityNotification.Announcement(message).post() }
+        }
+        // A message belongs to the visit it came from: opened again later, the screen starts without it.
+        .task { pro.message = nil; await pro.loadProduct(); await pro.refresh(); await pro.checkRenewingSubscription() }
     }
 
-    private var counts: PlanCard.Counts {
-        PlanCard.Counts(things: store.activeItemCount, kits: store.kits.count, homes: store.homes.count)
-    }
-
-    /// What the plan you're on costs, as "$19.99 a year". Nil for Lifetime and the free plan.
-    private var currentPrice: String? {
-        guard let standing = pro.standing, standing.plan.isSubscription, let product = pro.product(standing.plan) else { return nil }
-        return ProPricing.price(product)
-    }
-
-    @ViewBuilder private var choosing: some View {
-        let available = ProPlan.allCases.filter { pro.product($0) != nil }
-        VStack(alignment: .leading, spacing: 10) {
-            VStack(alignment: .leading, spacing: 4) {
-                SectionHeading(title: available.count == ProPlan.allCases.count ? String(localized: "Three ways to pay for Pro") : String(localized: "Ways to pay for Pro"))
-                Text("The same Pro in each. Only the billing differs.").font(.wbCaption).foregroundStyle(Theme.pencil).fixedSize(horizontal: false, vertical: true)
-            }
-            if available.isEmpty {
-                if pro.productChecked { Text("Pro isn't available to buy right now. Try again later.").font(.wbBody).foregroundStyle(Theme.pencil) }
-                else { ProgressView().frame(maxWidth: .infinity) }
-            } else {
-                ForEach(available) { option in planRow(option) }
-                if let product = pro.product(plan) {
-                    Button(buttonTitle(product)) { Task { await pro.purchase(plan) } }.buttonStyle(PrimaryButtonStyle()).disabled(pro.busy).padding(.top, 8)
-                    Text(ProPricing.terms(plan: plan, price: product.displayPrice, period: ProPricing.period(product), trial: pro.trial(plan)))
-                        .font(.wbCaption).foregroundStyle(Theme.pencil).fixedSize(horizontal: false, vertical: true)
-                }
+    private var intro: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Stamp(text: String(localized: "Hereabouts Unlimited"), tone: .purple)
+            VStack(alignment: .leading, spacing: 8) {
+                Text(pro.standing == nil ? reason.headline : String(localized: "You have Hereabouts Unlimited."))
+                    .font(.wbDisplay).foregroundStyle(Theme.ink).fixedSize(horizontal: false, vertical: true)
+                    .accessibilityAddTraits(.isHeader)
+                Text(pro.standing == nil ? reason.detail(things: store.activeItemCount) : String(localized: "There's no limit on things, packing kits or homes."))
+                    .font(.wbBody).foregroundStyle(Theme.pencil).fixedSize(horizontal: false, vertical: true)
             }
         }
     }
 
-    private func planRow(_ option: ProPlan) -> some View {
-        let selected = option == plan
-        let lines = detail(option)
-        return Button { plan = option } label: {
-            HStack(alignment: .top, spacing: 12) {
-                Image(systemName: selected ? "largecircle.fill.circle" : "circle").font(.title3).foregroundStyle(Theme.purpleInk).accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 4) {
-                    // At the largest text sizes the stamp wraps below the name instead of squeezing it.
-                    FlowLayout(spacing: 8) {
-                        Text(option.name).font(.wbItem).foregroundStyle(Theme.ink)
-                        if let trial = pro.trial(option) { Stamp(text: String(localized: "\(trial) free"), tone: .purple) }
-                    }
-                    // Each fact on its own line: the price first, then what it works out to.
-                    ForEach(Array(lines.enumerated()), id: \.offset) { index, line in
-                        Text(line).font(index == 0 ? .wbCaption.weight(.bold) : .wbCaption).foregroundStyle(Theme.pencil)
-                            .multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
-                    }
-                }
-                Spacer(minLength: 0)
+    /// For someone on the free notebook.
+    private var offer: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            VStack(alignment: .leading, spacing: 10) {
+                benefit(String(localized: "Unlimited things"))
+                benefit(String(localized: "Unlimited packing kits"))
+                benefit(String(localized: "Unlimited homes"))
             }
-            .contentShape(Rectangle())
-            .card()
-            .overlay(RoundedRectangle(cornerRadius: 14).stroke(selected ? Theme.purpleInk : .clear, lineWidth: 2))
-        }
-        .buttonStyle(.plain).hoverEffect()
-        .accessibilityElement(children: .combine)
-        .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
-    }
-
-    /// The lines under a plan's name: "$19.99 a year", then "$1.67 a month, 44% less than Monthly".
-    private func detail(_ option: ProPlan) -> [String] {
-        guard let product = pro.product(option) else { return [] }
-        switch option {
-        case .yearly:
-            let perMonth = ProPricing.monthly(product.price).formatted(product.priceFormatStyle)
-            if let monthly = pro.product(.monthly), let saving = ProPricing.saving(yearly: product.price, monthly: monthly.price) {
-                return [ProPricing.price(product), String(localized: "\(perMonth) a month, \(saving)% less than Monthly")]
+            Text("Pay once. No subscription.").font(.wbItem).foregroundStyle(Theme.ink).fixedSize(horizontal: false, vertical: true)
+            buyButton { String(localized: "Unlock for \($0.displayPrice)") }
+            restoreButton
+            status
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Everything you've already saved stays yours.")
+                Text("Family Sharing is included, so your family can use it too.")
             }
-            return [ProPricing.price(product), String(localized: "\(perMonth) a month")]
-        case .monthly: return [ProPricing.price(product)]
-        case .lifetime: return [String(localized: "\(product.displayPrice) once"), String(localized: "Never renews.")]
+            .font(.wbCaption).foregroundStyle(Theme.pencil).fixedSize(horizontal: false, vertical: true)
+            if showsClose {
+                Button("Not now") { dismiss() }
+                    .font(.wbBody).foregroundStyle(Theme.purpleInk).frame(maxWidth: .infinity, minHeight: 44)
+                    .accessibilityIdentifier("unlimited.notNow")
+            }
+            PlanCardView(card: PlanCard.make(standing: nil, lapsed: pro.lapsed, counts: counts))
         }
     }
 
-    private func buttonTitle(_ product: Product) -> String {
-        switch plan {
-        case .lifetime: String(localized: "Buy once for \(product.displayPrice)")
-        default: pro.trial(plan).map { String(localized: "Try free for \($0)") } ?? String(localized: "Subscribe for \(product.displayPrice) \(ProPricing.period(product))")
+    private func benefit(_ text: String) -> some View {
+        Label {
+            Text(text).font(.wbItem).foregroundStyle(Theme.ink).fixedSize(horizontal: false, vertical: true)
+        } icon: {
+            Image(systemName: "checkmark").font(.body.weight(.bold)).foregroundStyle(Theme.green)
         }
     }
 
+    /// The purchase button, or what stands in for it while the App Store answers or when it can't be reached.
+    @ViewBuilder private func buyButton(_ title: @escaping (Product) -> String) -> some View {
+        if let product = pro.product {
+            Button {
+                // What this purchase says is shown, even after a restore on the same visit.
+                asked = true; justUnlocked = false
+                Task { await pro.purchase(); await pro.checkRenewingSubscription() }
+            } label: {
+                if pro.busy { ProgressView().tint(.white) } else { Text(title(product)) }
+            }
+            .buttonStyle(PrimaryButtonStyle()).disabled(pro.busy)
+            .accessibilityLabel(pro.busy ? String(localized: "Waiting for the App Store") : title(product))
+            .accessibilityIdentifier("unlimited.buy")
+        } else if pro.productChecked {
+            VStack(alignment: .leading, spacing: 10) {
+                Text("Unlimited isn't available to buy right now. Check your connection and try again.")
+                    .font(.wbBody).foregroundStyle(Theme.pencil).fixedSize(horizontal: false, vertical: true)
+                Button("Try again") { Task { await pro.loadProduct() } }.buttonStyle(SoftButtonStyle())
+            }
+        } else {
+            HStack(spacing: 10) {
+                ProgressView()
+                Text("Checking the App Store").font(.wbBody).foregroundStyle(Theme.pencil)
+            }
+            .frame(maxWidth: .infinity, minHeight: 52)
+            .accessibilityElement(children: .combine)
+        }
+    }
+
+    private var restoreButton: some View {
+        Button("Restore purchase") { asked = true; Task { await pro.restorePurchases() } }
+            .buttonStyle(SoftButtonStyle()).disabled(pro.busy)
+            .accessibilityIdentifier("unlimited.restore")
+    }
+
+    /// Pending, canceled, failed, restored: the App Store's answer in the app's words. VoiceOver reads it out too.
+    @ViewBuilder private var status: some View {
+        if let message = pro.message, !justUnlocked {
+            Text(message).font(.wbBody).foregroundStyle(Theme.ink).fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    /// For someone who has Unlimited, however they got it.
     @ViewBuilder private func owned(_ standing: ProStanding) -> some View {
-        if pro.subscribedAlongsideLifetime {
-            StickyNote { Text("You have lifetime Pro, and a subscription that's still renewing. Cancel the subscription so you aren't charged again.").font(.wbBody).foregroundStyle(Theme.ink) }
+        VStack(alignment: .leading, spacing: 14) {
+            if justUnlocked {
+                Text("Thank you. Everything is unlocked.").font(.wbItem).foregroundStyle(Theme.ink).fixedSize(horizontal: false, vertical: true)
+                if showsClose {
+                    Button("Continue") { dismiss() }.buttonStyle(PrimaryButtonStyle()).accessibilityIdentifier("unlimited.continue")
+                }
+            }
+            PlanCardView(card: PlanCard.make(standing: standing, lapsed: false, counts: counts))
+            if pro.subscribedAlongsideLifetime {
+                StickyNote { Text("You've paid once for Unlimited, and an old subscription is still renewing. Cancel the subscription so you aren't charged again.").font(.wbBody).foregroundStyle(Theme.ink) }
+            }
+            // A legacy subscriber can stay as they are, or pay once and cancel. The family organizer's subscription is theirs to manage.
+            if standing.plan.isSubscription && !standing.familyShared {
+                Text("Hereabouts Unlimited is now a single purchase. Your subscription keeps working until you cancel it. To pay once instead, buy it here, then cancel the subscription.")
+                    .font(.wbBody).foregroundStyle(Theme.pencil).fixedSize(horizontal: false, vertical: true)
+                buyButton { String(localized: "Pay once for \($0.displayPrice)") }
+            }
+            if (standing.plan.isSubscription && !standing.familyShared) || pro.subscribedAlongsideLifetime {
+                Button("Manage subscription") { managing = true }.buttonStyle(SoftButtonStyle())
+            }
+            if !justUnlocked { restoreButton }
+            status
         }
-        if (standing.plan.isSubscription && !standing.familyShared) || pro.subscribedAlongsideLifetime {
-            Button("Manage subscription") { managing = true }.buttonStyle(SoftButtonStyle())
+    }
+
+    private var footer: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Limits only apply when you add things. Whatever happens to a purchase, you can still see, edit, back up and export everything you've saved.")
+                .font(.wbCaption).foregroundStyle(Theme.pencil).fixedSize(horizontal: false, vertical: true)
+            FlowLayout(spacing: 18) {
+                Link("Privacy Policy", destination: Support.privacy).frame(minWidth: 44, minHeight: 44)
+                Link("Terms of Use", destination: Support.terms).frame(minWidth: 44, minHeight: 44)
+                NavigationLink("Export anytime") { BackupsView() }.frame(minWidth: 44, minHeight: 44)
+            }.font(.wbBody).foregroundStyle(Theme.purpleInk)
         }
     }
 }
 
 /// What the "Your plan" card says, kept apart from the view so it can be tested. Each fact is a line of its own
-/// (name, leader, value), never joined with dots (owner, 10 Nov).
+/// (name, leader, value), never joined with dots (owner, 10 Nov). It shows no prices.
 struct PlanCard: Equatable {
     struct Counts: Equatable { var things = 0, kits = 0, homes = 0 }
     struct Fact: Equatable, Identifiable {
@@ -158,7 +227,7 @@ struct PlanCard: Equatable {
 
     static func date(_ date: Date) -> String { date.formatted(.dateTime.day().month(.abbreviated).year()) }
 
-    static func make(standing: ProStanding?, lapsed: Bool, counts: Counts, price: String?) -> PlanCard {
+    static func make(standing: ProStanding?, lapsed: Bool, counts: Counts) -> PlanCard {
         guard let standing else {
             let facts = [allowance(String(localized: "Things"), counts.things, .item),
                          allowance(String(localized: "Packing kits"), counts.kits, .kit),
@@ -169,25 +238,24 @@ struct PlanCard: Equatable {
         var facts: [Fact] = []
         if standing.familyShared { facts.append(Fact(name: String(localized: "Shared by"), value: String(localized: "Your family"))) }
         guard standing.plan.isSubscription else {
-            facts.append(Fact(name: String(localized: "Paid"), value: String(localized: "Lifetime, once")))
+            facts.append(Fact(name: String(localized: "Paid"), value: String(localized: "Once")))
             facts.append(Fact(name: String(localized: "Renews"), value: String(localized: "Never")))
-            return PlanCard(title: String(localized: "Pro"), facts: facts)
+            return PlanCard(title: String(localized: "Unlimited"), facts: facts)
         }
         let ending = String(localized: "It won't renew. After that you're on Free, and everything you've saved stays.")
         let end = standing.periodEnd.map(date)
         if standing.inTrial {
             if let end { facts.append(Fact(name: String(localized: "Trial ends"), value: end)) }
-            if standing.willRenew, let price { facts.append(Fact(name: String(localized: "Then"), value: price)) }
             // Someone in the family can't cancel the organizer's trial, so they aren't told to.
             let note = !standing.willRenew ? ending : standing.familyShared ? nil : String(localized: "Cancel at least a day before it ends and you pay nothing.")
-            return PlanCard(title: String(localized: "Pro, free trial"), facts: facts, note: note)
+            return PlanCard(title: String(localized: "Unlimited, free trial"), facts: facts, note: note)
         }
-        facts.append(Fact(name: String(localized: "Paid"), value: standing.plan.name))
+        let paid = standing.plan == .monthly ? String(localized: "Monthly subscription") : String(localized: "Yearly subscription")
+        facts.append(Fact(name: String(localized: "Paid"), value: paid))
         if let end {
             facts.append(standing.willRenew ? Fact(name: String(localized: "Renews"), value: end) : Fact(name: String(localized: "Ends"), value: end, warning: true))
         }
-        if standing.willRenew, !standing.familyShared, let price { facts.append(Fact(name: String(localized: "Price"), value: price)) }
-        return PlanCard(title: String(localized: "Pro"), facts: facts, note: standing.willRenew ? nil : ending)
+        return PlanCard(title: String(localized: "Unlimited"), facts: facts, note: standing.willRenew ? nil : ending)
     }
 
     private static func allowance(_ name: String, _ count: Int, _ kind: CreationKind) -> Fact {
@@ -195,7 +263,7 @@ struct PlanCard: Equatable {
     }
 }
 
-/// The plan you're on, at the top of the Pro screen.
+/// The plan you're on, on the Unlimited screen.
 struct PlanCardView: View {
     let card: PlanCard
     var body: some View {
@@ -225,13 +293,13 @@ struct PlanCardView: View {
     }
 }
 
-/// Free and Pro side by side, with the column for the plan you're on shaded and labelled.
+/// Free and Unlimited side by side, with the column for the plan you're on shaded and labelled.
 /// At the accessibility text sizes each row reads as a line of text instead of a table.
 struct ProComparison: View {
     let onPro: Bool
     @Environment(\.dynamicTypeSize) private var textSize
     @ScaledMetric(relativeTo: .body) private var freeWidth: CGFloat = 76
-    @ScaledMetric(relativeTo: .body) private var proWidth: CGFloat = 96
+    @ScaledMetric(relativeTo: .body) private var proWidth: CGFloat = 112
 
     private enum Mark: Equatable { case text(String), included, notIncluded }
     private struct Row: Identifiable {
@@ -248,19 +316,22 @@ struct ProComparison: View {
             Row(name: String(localized: "Things"), free: .text(CreationKind.item.freeLimit.formatted()), pro: .text(noLimit)),
             Row(name: String(localized: "Packing kits"), free: .text(CreationKind.kit.freeLimit.formatted()), pro: .text(noLimit)),
             Row(name: String(localized: "Homes"), free: .text(CreationKind.home.freeLimit.formatted()), pro: .text(noLimit)),
-            Row(name: String(localized: "Weekly automatic backups"), free: .notIncluded, pro: .included),
-            Row(name: String(localized: "Share Pro with your family"), free: .notIncluded, pro: .included),
+            Row(name: String(localized: "Share with your family"), free: .notIncluded, pro: .included),
+            // Free for everyone since Dec 2026, so it reads as included in both columns.
+            Row(name: String(localized: "Automatic backups"), caption: String(localized: "A copy of your notebook every week, in your own iCloud Drive if it's on"), free: .included, pro: .included),
             // Its own row, so it's plain that lending is free (beta feedback, 12 Nov).
             Row(name: String(localized: "Lending"), caption: String(localized: "Who has it, and a reminder to ask for it back"), free: .included, pro: .included),
             Row(name: String(localized: "Everything else"),
-                caption: String(localized: "Voice memos, trips, reminders, Siri, Spotlight, the widgets, manual backups and export"),
+                // Voice is named only where the app can listen.
+                caption: VoiceCapture.isAvailable() ? String(localized: "Voice, trips, reminders, Siri, Spotlight, the widgets and export")
+                    : String(localized: "Trips, reminders, Siri, Spotlight, the widgets and export"),
                 free: .included, pro: .included),
         ]
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            SectionHeading(title: String(localized: "Free and Pro"))
+            SectionHeading(title: String(localized: "Free and Unlimited"))
             if textSize.isAccessibilitySize { lines } else { table }
             Text("Sharing one notebook with your household is coming later.").font(.wbCaption).foregroundStyle(Theme.pencil).fixedSize(horizontal: false, vertical: true)
         }
@@ -271,7 +342,7 @@ struct ProComparison: View {
             HStack(alignment: .top, spacing: 0) {
                 Spacer(minLength: 0)
                 header(String(localized: "Free"), current: !onPro, ink: Theme.ink).frame(width: freeWidth)
-                header(String(localized: "Pro"), current: onPro, ink: Theme.purpleInk).frame(width: proWidth)
+                header(String(localized: "Unlimited"), current: onPro, ink: Theme.purpleInk).frame(width: proWidth)
             }
             .overlay(alignment: .bottom) { rule }
             ForEach(rows) { row in
@@ -319,7 +390,8 @@ struct ProComparison: View {
 
     private func header(_ title: String, current: Bool, ink: Color) -> some View {
         VStack(spacing: 2) {
-            Text(title).font(.wbItem).foregroundStyle(ink)
+            // One line: a column title never breaks inside the word ("Unlimite/d"); it shrinks a little first.
+            Text(title).font(.wbItem).foregroundStyle(ink).lineLimit(1).minimumScaleFactor(0.7)
             if current {
                 Text("Your plan").font(.wbLabel).textCase(.uppercase).tracking(1).foregroundStyle(Theme.purpleInk)
             }
@@ -349,56 +421,23 @@ struct ProComparison: View {
         }
     }
 
-    private func spoken(_ row: Row) -> String { String(localized: "Free: \(said(row.free)). Pro: \(said(row.pro)).") }
+    private func spoken(_ row: Row) -> String { String(localized: "Free: \(said(row.free)). Unlimited: \(said(row.pro)).") }
 }
 
-/// Pricing sentences, kept apart from the view so they can be tested.
-enum ProPricing {
-    /// "$19.99 a year" or "$2.99 a month", for a subscription.
-    static func price(_ product: Product) -> String {
-        product.subscription?.subscriptionPeriod.unit == .month ? String(localized: "\(product.displayPrice) a month") : String(localized: "\(product.displayPrice) a year")
-    }
-    static func period(_ product: Product) -> String {
-        product.subscription?.subscriptionPeriod.unit == .month ? String(localized: "a month") : String(localized: "a year")
-    }
-    /// "3 days", "2 weeks", "1 month": how long a free trial lasts.
-    static func trialLength(value: Int, unit: Product.SubscriptionPeriod.Unit) -> String {
-        switch unit {
-        // Some iOS versions report a two-week trial as 14 days; say weeks, as the listing does.
-        case .day where value >= 7 && value % 7 == 0: return String(localized: "\(value / 7) weeks")
-        case .day: return String(localized: "\(value) days")
-        case .week: return String(localized: "\(value) weeks")
-        case .month: return String(localized: "\(value) months")
-        case .year: return String(localized: "\(value) years")
-        @unknown default: return String(localized: "\(value) periods")
-        }
-    }
-    static func monthly(_ yearly: Decimal) -> Decimal {
-        var result = Decimal(), value = yearly / 12
-        NSDecimalRound(&result, &value, 2, .plain)
-        return result
-    }
-    /// Whole-percent saving of yearly over twelve months, rounded down so it never overstates.
-    static func saving(yearly: Decimal, monthly: Decimal) -> Int? {
-        let year = NSDecimalNumber(decimal: monthly * 12).doubleValue
-        guard year > 0 else { return nil }
-        let percent = Int(((1 - NSDecimalNumber(decimal: yearly).doubleValue / year) * 100).rounded(.down))
-        return percent > 0 ? percent : nil
-    }
-    static func terms(plan: ProPlan, price: String, period: String, trial: String?) -> String {
-        guard plan.isSubscription else { return String(localized: "Pay once. Share with your family. No renewal.") }
-        let start = trial.map { String(localized: "Free for \($0), then \(price) \(period).") } ?? "\(price) \(period)."
-        return start + String(localized: " Renews automatically until you cancel. Cancel in Settings at least a day before it renews.")
-    }
-}
 
 extension ProStanding {
-    /// "Pro, renews 12 Nov", "Free trial, ends 26 Oct", "Lifetime. Thank you."
+    /// "Unlimited. Paid once.", "Unlimited, subscription renews 12 Nov", "Free trial, ends 26 Oct".
     var summary: String {
         let shared = familyShared ? String(localized: " Shared by your family.") : ""
-        guard plan.isSubscription, let end = periodEnd else { return String(localized: "Lifetime Pro.") + shared }
+        guard plan.isSubscription, let end = periodEnd else {
+            return familyShared ? String(localized: "Unlimited. Shared by your family.") : String(localized: "Unlimited. Paid once.")
+        }
         let day = end.formatted(.dateTime.day().month(.abbreviated))
-        if inTrial { return (willRenew ? String(localized: "Free trial, ends \(day)") : String(localized: "Free trial until \(day). It won't renew.")) + shared }
-        return (willRenew ? String(localized: "Pro, renews \(day)") : String(localized: "Pro until \(day). It won't renew.")) + shared
+        let base = inTrial
+            ? (willRenew ? String(localized: "Free trial, ends \(day)") : String(localized: "Free trial until \(day). It won't renew."))
+            : (willRenew ? String(localized: "Unlimited, subscription renews \(day)") : String(localized: "Unlimited until \(day). It won't renew."))
+        // "renews 12 Nov" has no full stop of its own, so one goes in before "Shared by your family."
+        guard familyShared else { return base }
+        return (base.hasSuffix(".") ? base : base + ".") + shared
     }
 }

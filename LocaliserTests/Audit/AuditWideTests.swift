@@ -160,6 +160,31 @@ final class AuditWideTests: XCTestCase {
         XCTAssertEqual(h.store.openedPlace, h.rack.id)
     }
 
+    /// "Leaving tomorrow" opens its own trip, in that trip's home, on both layouts.
+    func testATripReminderOpensItsTrip() throws {
+        let h = try twoHomes()
+        let today = CalendarDay(.now)
+        let here = try XCTUnwrap(h.store.currentHome)
+        let trip = try h.store.addTrip(TripDetails(name: "Alps", start: today.adding(days: 1)!, end: today.adding(days: 4)!))
+        let other = try XCTUnwrap(h.store.homes.first { $0 != here })
+        for wide in [true, false] {
+            h.store.switchHome(to: other)
+            let ui = WindowState()
+            ui.wide = wide
+            ui.openTrip(trip.id, wide: wide, in: h.store)
+            XCTAssertEqual(h.store.currentHome, here)
+            ui.dropStaleSelection(in: h.store)
+            XCTAssertEqual(ui.destination, wide ? .trip(trip.id) : .trips)
+            XCTAssertEqual(ui.tripRoutes(), [.trip(trip.id)], "The trip is open whether or not the window folds")
+            // Deleted since, or a reminder that doesn't say which trip: the list, not whichever trip was open.
+            for missing in [UUID(), nil] {
+                ui.openTrip(missing, wide: wide, in: h.store)
+                XCTAssertEqual(ui.destination, .trips)
+                XCTAssertTrue(ui.tripsPath.isEmpty)
+            }
+        }
+    }
+
     func testAPlaceThatIsNotInTheNotebookIsLeftToPlacesToSay() throws {
         let h = try twoHomes()
         let ui = WindowState()

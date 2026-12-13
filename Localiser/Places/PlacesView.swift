@@ -191,6 +191,13 @@ struct PlaceDetailView: View {
     }
 
     private var addThing: some View { Button("Add a thing", systemImage: "plus") { ui.newThing = NewThing(placeID: place.id) }.buttonStyle(SoftButtonStyle(compact: true)) }
+    /// Only where there's something to bring: a home with nothing else written down has nothing to move. A missing thing can
+    /// turn up where it was last.
+    private var canMoveHere: Bool { store.items.contains { !$0.archived && $0.home == place.home && ($0.place != place || $0.isMissing) } }
+    private func moveHere(compact: Bool) -> some View {
+        Button("Move things here", systemImage: "arrow.down.to.line") { ui.placeSheet = .moveHere(place.id) }
+            .buttonStyle(SoftButtonStyle(compact: compact)).accessibilityIdentifier("place.moveHere")
+    }
     private var addPlace: some View { Button("Add a place", systemImage: "square.stack") { ui.placeSheet = .addInside(place.id) }.buttonStyle(SoftButtonStyle(compact: true)) }
 
     var body: some View {
@@ -207,12 +214,15 @@ struct PlaceDetailView: View {
                     if fromLabel {
                         Button("Put things in this box", systemImage: "tray.and.arrow.down") { ui.newThing = NewThing(placeID: place.id) }
                             .buttonStyle(PrimaryButtonStyle()).plainRow()
+                        // Beside the box with the label just scanned, so this comes next.
+                        if canMoveHere { moveHere(compact: false).plainRow() }
                     }
                     // Stacked in the narrow column beside the things, where two soft buttons would wrap their words.
                     Group {
                         if picksThingsBeside { VStack(alignment: .leading, spacing: 10) { addThing; addPlace } }
                         else { HStack(spacing: 10) { addThing; addPlace } }
                     }.plainRow()
+                    if canMoveHere, !fromLabel { moveHere(compact: true).plainRow() }
                 }
                 if !place.children.isEmpty {
                     Section("Places inside") {

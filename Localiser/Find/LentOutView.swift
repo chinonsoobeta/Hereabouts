@@ -45,7 +45,7 @@ struct LendChooser: View {
         let _ = store.revision
         let offered = Self.offered(in: store)
         let shown = query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? offered
-            : ItemSearch.results(query: query, entries: store.searchIndex, archived: false).filter(offered.contains)
+            : ItemSearch.results(query: query, entries: store.searchIndex, archived: false, home: store.currentHome?.id).filter(offered.contains)
         SheetList {
             ForEach(shown) { item in
                 Button { chosen(item.id) } label: { ItemRow(item: item).contentShape(Rectangle()) }

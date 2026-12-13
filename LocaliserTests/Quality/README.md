@@ -38,3 +38,8 @@ unfilled. A sentence is right when the name and the place both match.
     }
 
 `aliases` is one name per line. Places are created from their paths, so a thing's place can be several levels deep.
+
+`exact` holds searches where a wrong answer misleads someone, so every one of them must be right: the things found, in
+this order, and nothing else. Its things can also have a `home`, a `lentTo` and `archived`. A thing found is written as
+its name, or "Passport, Cabin" where two share one. `home` is the home being looked at, and `anyOrder` is for results
+that are equally good.

@@ -14,52 +14,41 @@ struct FindView: View {
     @Environment(ReminderService.self) private var reminders
     @AppStorage(SiriTip.whereIs.key) private var whereIsTipDismissed = false
     @AppStorage(SiriTip.writeDown.key) private var writeDownTipDismissed = false
-    @AppStorage(Hint.putAway.key) private var putAwayHintDone = false
 
     private var query: String { ui.query }
     private var showArchived: Bool { ui.showArchived }
-    private var putAway: Bool { ui.putAway }
     private var regular: Bool { sizeClass == .regular }
     /// Find keeps one comfortable column on a wide screen.
     static let readingWidth: CGFloat = 640
 
     private var results: [Belonging] {
         _ = store.revision
-        return ItemSearch.results(query: query, entries: store.searchIndex, archived: showArchived)
+        return ItemSearch.results(query: query, entries: store.searchIndex, archived: showArchived, home: store.currentHome?.id)
     }
 
-    private var browsing: Bool { query.isEmpty && !putAway && !showArchived }
-
-
-    /// On a wide screen the Siri tips sit beside the streak card rather than above it.
-    private var tipsBesideStreak: Bool { regular && browsing && !store.items.isEmpty }
+    private var browsing: Bool { query.isEmpty && !showArchived }
 
     var body: some View {
         @Bindable var ui = ui
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 12) {
                 if browsing || store.items.isEmpty { titleCard }
-                if (browsing || store.items.isEmpty) && !SiriTip.hiddenForTesting && !tipsBesideStreak { siriTips }
+                if (browsing || store.items.isEmpty) && !SiriTip.hiddenForTesting { siriTips }
                 if store.items.isEmpty {
                     LibraryEmptyState(title: String(localized: "Nothing here yet"), systemImage: "magnifyingglass", description: String(localized: "Write down a thing and where you keep it."))
                 } else if browsing {
                     dashboard
                 } else {
-                    if putAway {
-                        Label("Choose a thing. Say where you put it.", systemImage: "tray.and.arrow.down")
-                            .font(.wbBody).foregroundStyle(.white)
-                            .padding(16).frame(maxWidth: .infinity, alignment: .leading)
-                            .background(Theme.purpleFill, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-                    }
-                    if results.isEmpty {
+                    let matches = results
+                    // Two Passports in two homes: both say which home, not only the one you aren't in.
+                    let showsHome = store.hasSeveralHomes && Set(matches.map { $0.home?.id }).count > 1
+                    if matches.isEmpty {
                         ContentUnavailableView.search(text: query)
-                        if !putAway {
-                            Button("Write down where it is") { ui.newThing = NewThing(name: query.trimmingCharacters(in: .whitespacesAndNewlines)) }
-                                .buttonStyle(SoftButtonStyle()).accessibilityIdentifier("find.writeDown")
-                        }
+                        Button("Write down where it is") { ui.newThing = NewThing(name: query.trimmingCharacters(in: .whitespacesAndNewlines)) }
+                            .buttonStyle(SoftButtonStyle()).accessibilityIdentifier("find.writeDown")
                     }
-                    else { Text(results.count == 1 ? "1 match" : "\(results.count) matches").font(.wbLabel).textCase(.uppercase).foregroundStyle(Theme.secondary) }
-                    ForEach(results) { item in itemCard(item) }
+                    else { Text(matches.count == 1 ? "1 match" : "\(matches.count) matches").font(.wbLabel).textCase(.uppercase).foregroundStyle(Theme.secondary) }
+                    ForEach(matches) { item in itemCard(item, showsHome: showsHome) }
                 }
             }
             .padding(.horizontal, 20).padding(.vertical, 12)
@@ -71,19 +60,21 @@ struct FindView: View {
         .navigationTitle("Hereabouts")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(removing: .title)
-        .navigationDestination(item: Binding(get: { ui.findItem.flatMap { id in store.items.first { $0.id == id } } }, set: { ui.findItem = $0?.id })) { item in ItemDetailView(item: item, putAway: putAway) }
+        .navigationDestination(item: Binding(get: { ui.findItem.flatMap { id in store.items.first { $0.id == id } } }, set: { ui.findItem = $0?.id })) { item in ItemDetailView(item: item) }
+        .navigationDestination(isPresented: $ui.showingAll) { AllThingsView() }
         .onChange(of: store.openedItem, initial: true) { _, id in
             guard let id else { return }
             // On a wide screen a thing with a place opens beside its place instead (RootView does that).
             if regular, store.items.first(where: { $0.id == id })?.place != nil { return }
-            ui.findItem = store.items.first { $0.id == id }?.id
+            // Over All things it opens from there, as a tap would: a stack can't show both from here.
+            if ui.showingAll { ui.selectedItem = id } else { ui.findItem = store.items.first { $0.id == id }?.id }
             store.openedItem = nil
         }
         .searchable(text: $ui.query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Where is…")
         .searchFocused($searchFocused)
         .onChange(of: store.findRequest, initial: true) { _, request in
             switch request {
-            case .find?: searchFocused = true
+            case .find?: ui.findItem = nil; ui.showingAll = false; searchFocused = true
             case .new?: ui.newThing = NewThing()
             case .putAway?: ui.newThing = NewThing(photoFirst: true)
             case .say?: ui.speaking = VoiceCapture.isAvailable()
@@ -95,7 +86,6 @@ struct FindView: View {
             ToolbarItem(placement: .topBarLeading) {
                 Menu {
                     Toggle("Show archived things", systemImage: "archivebox", isOn: $ui.showArchived)
-                    Toggle("Put-away mode", systemImage: "tray.and.arrow.down", isOn: $ui.putAway)
                 } label: { Image(systemName: "line.3.horizontal.decrease") }
                 .accessibilityLabel("Find options")
             }
@@ -144,20 +134,7 @@ struct FindView: View {
 
     @ViewBuilder private var dashboard: some View {
         HomeSwitcher()
-        if tipsBesideStreak {
-            HStack(alignment: .top, spacing: 12) {
-                if !SiriTip.hiddenForTesting && (!whereIsTipDismissed || !writeDownTipDismissed) {
-                    VStack(spacing: 12) { siriTips }.frame(maxWidth: .infinity)
-                }
-                RitualBanners { ui.ritual = $0 }.frame(maxWidth: .infinity, alignment: .leading)
-            }
-        } else {
-            RitualBanners { ui.ritual = $0 }
-        }
-        if !putAwayHintDone, Hint.suggestsPutAway(itemCount: store.items.count, putAwayOn: putAway) {
-            HintCard(hint: .putAway, title: "Putting things away?", message: "Put-away mode helps you move several things to one place. You can turn it off in Find options.",
-                     actionTitle: "Turn on", action: { ui.putAway = true }) { putAwayHintDone = true }
-        }
+        RitualBanners { ui.ritual = $0 }
         if !store.missingItems.isEmpty {
             SectionHeading(title: String(localized: "Looking for")).padding(.top, 4)
             ForEach(store.missingItems) { item in itemCard(item) }
@@ -173,16 +150,25 @@ struct FindView: View {
             }
             NewPlaceTile { ui.addingPlace = true }
         }
+        // Always there once anything is written down: it also lists archived things, and every home's.
+        if !store.items.isEmpty {
+            let active = store.itemsHere.count { !$0.archived }
+            Button { if regular { ui.destination = .allThings } else { ui.showingAll = true } } label: {
+                NotebookLine(name: String(localized: "All things"), detail: active == 1 ? String(localized: "1 thing") : String(localized: "\(active) things"))
+                .padding(.vertical, 14).frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                .overlay(alignment: .bottom) { Rectangle().fill(Theme.rule).frame(height: 1) }
+                .contentShape(Rectangle())
+            }.buttonStyle(.plain).hoverEffect().padding(.top, 8).accessibilityIdentifier("find.all")
+        }
         SectionHeading(title: String(localized: "Recently put away")).padding(.top, 8)
-        let lately = results.filter { !store.hasSeveralHomes || $0.home == store.currentHome }.map { ($0, $0.movements.map(\.date).max() ?? $0.createdAt) }.sorted { $0.1 > $1.1 }.prefix(3).map(\.0)
-        ForEach(lately) { item in itemCard(item) }
+        ForEach(store.recentlyPutAway()) { item in itemCard(item) }
     }
 
-    private func itemCard(_ item: Belonging) -> some View {
+    private func itemCard(_ item: Belonging, showsHome: Bool = false) -> some View {
         // Opens through the window, so the thing stays open when the layout changes.
         Button { ui.findItem = item.id } label: {
             HStack(spacing: 12) {
-                ItemRow(item: item, query: query)
+                ItemRow(item: item, query: query, showsHome: showsHome)
                 Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(Theme.secondary).accessibilityHidden(true)
             }.card()
         }.buttonStyle(.plain).hoverEffect().thingDraggable(item)
@@ -218,9 +204,9 @@ struct NewThing: Identifiable {
     var spokenPlace: SpokenPlace?
 }
 
-/// A thing being dragged to a place in the sidebar. Only its id travels, and only to Hereabouts itself.
+/// Things being dragged to a place in the sidebar. Only their ids travel, and only to Hereabouts itself.
 struct ThingDrag: Codable, Transferable {
-    let id: UUID
+    let ids: [UUID]
     static var transferRepresentation: some TransferRepresentation { CodableRepresentation(contentType: .hereaboutsThing).visibility(.ownProcess) }
 }
 
@@ -231,17 +217,18 @@ extension UTType {
 
 extension View {
     /// Lifts a thing's row to drop on a place in the sidebar, which only a wide window has. A private thing's name
-    /// stays out of the preview, as it does everywhere outside the app.
-    func thingDraggable(_ item: Belonging) -> some View { modifier(ThingDragModifier(item: item)) }
+    /// stays out of the preview, as it does everywhere outside the app. One of several picked lifts them all.
+    func thingDraggable(_ item: Belonging, with picked: [Belonging] = []) -> some View { modifier(ThingDragModifier(item: item, picked: picked)) }
 }
 
 private struct ThingDragModifier: ViewModifier {
     @Environment(\.horizontalSizeClass) private var sizeClass
     let item: Belonging
+    let picked: [Belonging]
     func body(content: Content) -> some View {
         if WindowLayout.isWide(sizeClass) {
-            content.draggable(ThingDrag(id: item.id)) {
-                Text(item.isPrivate ? String(localized: "Private") : item.name)
+            content.draggable(ThingDrag(ids: picked.count > 1 ? picked.map(\.id) : [item.id])) {
+                Text(picked.count > 1 ? String(localized: "\(picked.count) things") : item.isPrivate ? String(localized: "Private") : item.name)
                     .font(.wbItem).foregroundStyle(Theme.ink).padding(12)
                     .background(Theme.paper, in: RoundedRectangle(cornerRadius: 8))
             }
@@ -298,6 +285,8 @@ struct ItemRow: View {
     @Environment(LocaliserStore.self) private var store
     let item: Belonging
     var query = ""
+    /// Says which home even for the one being looked at, where results come from several.
+    var showsHome = false
     /// Lent out adds when to ask for it back, in the warning colour once that day has passed.
     var showsAskBack = false
     var body: some View {
@@ -305,14 +294,13 @@ struct ItemRow: View {
         HStack(spacing: 14) {
             IconTile(systemImage: "shippingbox", photo: item.photo, size: 48)
             VStack(alignment: .leading, spacing: 3) {
-                NotebookLine(name: item.name, detail: item.lentLine ?? item.place.map { String(localized: "is in \($0.path)") } ?? String(localized: "No place yet"), query: query)
-                if item.isLent, let home = item.place { Text("Usually in \(home.path)").font(.wbCaption).foregroundStyle(Theme.secondary) }
+                let answer = item.whereabouts
+                NotebookLine(name: item.name, detail: answer.now, query: query, detailColor: item.isMissing ? Theme.warning : nil)
+                if let kept = answer.kept { Text(NotebookLine.marked(kept, query)).font(.wbCaption).foregroundStyle(Theme.secondary) }
                 if showsAskBack, let day = item.openAskBack?.day {
                     Text("Ask for it back: \(day.formatted)").font(.wbCaption).foregroundStyle((DueLabel.days(until: day) ?? 0) < 0 ? Theme.warning : Theme.ink)
                 }
-                if store.hasSeveralHomes, let home = item.home, home != store.currentHome { Text("At \(home.name)").font(.wbCaption).foregroundStyle(Theme.secondary) }
-                if let since = item.missingSince { Text("Missing since \(since.dayAndMonth)").font(.wbCaption).foregroundStyle(Theme.warning) }
-                if !item.packedTrips.isEmpty { Text("Packed for \(item.packedTrips.map(\.name).joined(separator: ", "))").font(.wbCaption).foregroundStyle(Theme.purpleInk) }
+                if store.hasSeveralHomes, let home = item.home, showsHome || home != store.currentHome { Text("At \(home.name)").font(.wbCaption).foregroundStyle(Theme.secondary) }
             }
             Spacer(minLength: 0)
         }.padding(.vertical, 2)
@@ -329,20 +317,25 @@ struct ItemEditor: View {
     @State private var aliases: String
     @State private var placeID: UUID?
     @State private var photo: Data?
+    /// Worked out when the sheet opens, not at every letter typed.
+    @State private var recents = Kept<Int, [Place]>()
     @State private var isPrivate: Bool
     @State private var selectedPhoto: PhotosPickerItem?
     @State private var choosingPhoto = false
     @State private var takingPhoto = false
     @State private var error: String?
-    @State private var suggestion: ItemSearch.CaptureSuggestion?
     @State private var nameIdeas: [String] = []
     @State private var upgrade = false
+    /// Unlimited was bought from the paywall this editor opened, so saving carries on when it closes.
+    @State private var resumeSave = false
     @State private var several = false
     @FocusState private var nameFocused: Bool
     /// Photo-first capture: the camera opens before the name. The place starts at the last one used.
     private let photoFirst: Bool
     /// A place said aloud that the notebook doesn't have yet.
     private let spokenPlace: SpokenPlace?
+    /// That place, once it's accepted. It's made when the thing is saved, so Cancel leaves no empty places behind.
+    @State private var acceptedPlace: SpokenPlace?
     static let lastPlaceKey = "lastPlaceID"
     static let lastPlaceTimeKey = "lastPlaceSavedAt"
     /// Only a run of additions reuses the place, so yesterday's room isn't quietly carried over.
@@ -410,28 +403,33 @@ struct ItemEditor: View {
                         }
                     }
                 }
-                if item == nil && name.split(separator: " ").count >= 3 && suggestion == nil {
-                    Button("Split into name and place", systemImage: "wand.and.stars") {
-                        suggestion = ItemSearch.suggestion(name, places: store.places.map { ($0.id, $0.path) })
-                        if suggestion == nil { error = String(localized: "Try a sentence such as \u{201C}passport in the bedroom drawer\u{201D}. You'll see the suggestion before anything changes.") }
-                    }.font(.subheadline)
-                }
+                // "The drill is on the garage shelf", typed. It stays the name unless one of these is picked.
                 if item == nil {
-                    if let suggestion {
-                        VStack(alignment: .leading, spacing: 8) {
-                            Text("Suggested name: \(suggestion.name)")
-                            Text(suggestion.placeID.flatMap { id in store.places.first { $0.id == id }?.path } ?? String(localized: "Confirm a place: \(suggestion.unrecognizedPlace ?? String(localized: "Unknown"))"))
-                            Button("Use suggestion") { name = suggestion.name; placeID = suggestion.placeID; self.suggestion = nil }
-                        }
+                    ForEach(Array(VoiceFiling.readings(of: name, in: store).enumerated()), id: \.offset) { _, reading in
+                        Button { use(reading) } label: {
+                            Label { Text("Call it “\(reading.name)” and keep it in \(VoiceFiling.path(of: reading.target, in: store) ?? "")").fixedSize(horizontal: false, vertical: true) } icon: { Image(systemName: "text.badge.checkmark") }
+                        }.accessibilityIdentifier("item.reading")
                     }
                 }
             } header: { Text("What is it?").font(.wbLabel).foregroundStyle(Theme.ink).textCase(nil) }
     }
 
+    private func use(_ reading: (name: String, target: VoiceTarget)) {
+        name = reading.name
+        switch reading.target {
+        case .existing(let id): chosenPlace.wrappedValue = id
+        case .new(let parent, let levels): placeID = nil; acceptedPlace = SpokenPlace(levels: levels, parentID: parent)
+        case .none: break
+        }
+    }
+
+    /// Choosing in the place chooser, even "No place yet", replaces a place said aloud.
+    private var chosenPlace: Binding<UUID?> { Binding(get: { placeID }, set: { placeID = $0; acceptedPlace = nil }) }
+
     private var placeSection: some View {
             Section {
-                PlacePicker(selection: $placeID, recent: item == nil ? store.recentPlaces() : [], home: item?.home)
-                if let spokenPlace, placeID == nil { NewPlaceSuggestion(spoken: spokenPlace) { placeID = $0 } }
+                PlacePicker(selection: chosenPlace, recent: item == nil ? recents(store.revision) { store.recentPlaces() } : [], home: item?.home, proposed: acceptedPlace.flatMap { VoiceFiling.path(of: $0.target, in: store) })
+                if let spokenPlace, placeID == nil, acceptedPlace == nil { NewPlaceSuggestion(spoken: spokenPlace) { acceptedPlace = spokenPlace } }
             } header: { Text("Where do you keep it?").font(.wbLabel).foregroundStyle(Theme.ink).textCase(nil) }
     }
 
@@ -448,7 +446,7 @@ struct ItemEditor: View {
     private var privateSection: some View {
             Section {
                 Toggle("Keep private", isOn: $isPrivate).accessibilityIdentifier("item.private")
-            } footer: { Text("Hidden from Spotlight, Siri, notifications and widgets. Included in backups and exports.").foregroundStyle(Theme.secondary) }
+            } footer: { Text("Its name and place stay out of Spotlight, Siri, notifications, widgets and printed lists. Backups and spreadsheets include them.").foregroundStyle(Theme.secondary) }
     }
 
     var body: some View {
@@ -495,10 +493,12 @@ struct ItemEditor: View {
             guard item == nil, let new else { nameIdeas = []; return }
             Task { nameIdeas = await NameSuggestions.read(new) }
         }
-        .sheet(isPresented: $upgrade) { NavigationStack { ProView() } }
+        .sheet(isPresented: $upgrade, onDismiss: { if resumeSave { resumeSave = false; save() } }) {
+            NavigationStack { ProView(reason: .things) { resumeSave = true } }
+        }
         .sheet(isPresented: $several) {
             if let photo, let reader = ShelfReading.reader {
-                NavigationStack { ShelfNamesView(photo: photo, reader: reader, placeID: $placeID, isPrivate: isPrivate) { dismiss() } }
+                NavigationStack { ShelfNamesView(photo: photo, reader: reader, placeID: chosenPlace, spokenPlace: acceptedPlace, isPrivate: isPrivate) { dismiss() } }
             }
         }
         .photosPicker(isPresented: $choosingPhoto, selection: $selectedPhoto, matching: .images)
@@ -516,7 +516,7 @@ struct ItemEditor: View {
         .alert("Couldn't save", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) { Button("OK") { error = nil } } message: { Text(error ?? "") }
     }
 
-    static let freePlanFull = String(localized: "Your free plan is full. Archive a thing or get Pro to add more.")
+    static let freePlanFull = String(localized: "Your free notebook is full. Archive a thing, or get Unlimited to add more.")
 
     /// A quiet note when three or fewer things are left on the free plan.
     private var freeLeft: String? {
@@ -538,10 +538,13 @@ struct ItemEditor: View {
     private func save() {
         if item == nil && !pro.allows(.item, count: store.activeItemCount) { upgrade = true; return }
         do {
-            let place = store.places.first { $0.id == placeID }
-            if let item { try store.editItem(item, name: name, place: place, notes: notes, aliases: aliases, photo: photo, isPrivate: isPrivate) }
+            if let item { try store.editItem(item, name: name, place: store.places.first { $0.id == placeID }, notes: notes, aliases: aliases, photo: photo, isPrivate: isPrivate) }
             else {
-                try store.addItem(name: name, place: place, notes: notes, aliases: aliases, photo: photo, isPrivate: isPrivate)
+                let place = try store.together {
+                    let place = try acceptedPlace.flatMap { try VoiceFiling.resolve($0.target, in: store) } ?? store.places.first { $0.id == placeID }
+                    try store.addItem(name: name, place: place, notes: notes, aliases: aliases, photo: photo, isPrivate: isPrivate)
+                    return place
+                }
                 UserDefaults.standard.set(place?.id.uuidString, forKey: Self.lastPlaceKey)
                 UserDefaults.standard.set(Date.now, forKey: Self.lastPlaceTimeKey)
             }
@@ -555,13 +558,13 @@ struct ItemDetailView: View {
     @Environment(\.requestReview) private var requestReview
     @Environment(\.dismiss) private var dismiss
     let item: Belonging
-    var putAway = false
     /// The sheets live in the window state and are presented from the root, so a fold doesn't close them.
     @Environment(WindowState.self) private var ui
-    @State private var confirmedPutAway = false
     @AppStorage(Hint.move.key) private var moveHintDone = false
     @State private var error: String?
     @State private var deleting = false
+    /// Bringing it back waited on Unlimited: it comes back as soon as Unlimited is bought.
+    @State private var bringingBack = false
     @Environment(ProAccess.self) private var pro
     private var foundNote: String? { ui.foundNote.flatMap { $0.item == item.id ? $0.text : nil } }
     private var available: Bool { item.managedObjectContext != nil && !item.isDeleted }
@@ -592,6 +595,11 @@ struct ItemDetailView: View {
                             HStack(alignment: .top, spacing: 10) {
                                 Image(systemName: "mappin.and.ellipse").foregroundStyle(Theme.purple).accessibilityHidden(true)
                                 VStack(alignment: .leading, spacing: 4) {
+                                    // It isn't there now, so the place says what it is.
+                                    if item.place != nil, !item.archived {
+                                        if item.isMissing { Text("Last in").font(.wbCaption).foregroundStyle(Theme.secondary) }
+                                        else if item.isLent || !item.packedTrips.isEmpty { Text("Usually in").font(.wbCaption).foregroundStyle(Theme.secondary) }
+                                    }
                                     PlaceBreadcrumb(path: item.place?.path)
                                     if store.hasSeveralHomes, let home = item.home {
                                         Text(home.name).font(.wbCaption).foregroundStyle(Theme.secondary).accessibilityIdentifier("item.home")
@@ -606,13 +614,8 @@ struct ItemDetailView: View {
                                 Button(item.place == nil ? "Choose a place…" : "Move…") { ui.itemSheet = .move(item.id) }
                                     .buttonStyle(SoftButtonStyle(compact: true))
                                     .accessibilityIdentifier("item.move")
-                                if putAway {
-                                    Button("Put away here") {
-                                        do { try store.move(item, to: item.place); confirmedPutAway = true } catch { self.error = error.plainMessage() }
-                                    }.buttonStyle(SoftButtonStyle(compact: true))
-                                }
                             }
-                            if !moveHintDone, Hint.suggestsMove(hasPlace: item.place != nil, archived: item.archived, putAwayOn: putAway) {
+                            if !moveHintDone, Hint.suggestsMove(hasPlace: item.place != nil, archived: item.archived) {
                                 HintCard(hint: .move, title: "Moved it?", message: "Tap Move when you put it somewhere new. You'll know where to look next time.") { moveHintDone = true }
                             }
                             if item.isLent, !item.archived {
@@ -627,9 +630,8 @@ struct ItemDetailView: View {
                             } else if item.isMissing, !item.archived {
                                 Text("Missing since \(item.missingSince?.dayAndMonth ?? String(localized: "recently")).").font(.wbCaption).foregroundStyle(Theme.ink)
                                 Button("Found it") { ui.itemSheet = .found(item.id) }.buttonStyle(PrimaryButtonStyle()).accessibilityIdentifier("item.found")
-                            } else if item.place != nil, !item.archived, !putAway { StillThereRow(item: item) { ui.itemSheet = .move(item.id) } }
+                            } else if item.place != nil, !item.archived { StillThereRow(item: item) { ui.itemSheet = .move(item.id) } }
                             if let foundNote { Label(foundNote, systemImage: "checkmark.circle").font(.wbCaption).foregroundStyle(Theme.sageInk) }
-                            if confirmedPutAway { Label("Put away.", systemImage: "checkmark.circle").font(.wbCaption).foregroundStyle(Theme.sageInk) }
                         }
                         .card()
                         if !item.notes.isEmpty { Text(item.notes) }
@@ -699,6 +701,8 @@ struct ItemDetailView: View {
             }
         }
         .onChange(of: store.revision) { _, _ in if !available { dismiss() } }
+        .onChange(of: pro.unlocked) { _, now in if now, bringingBack { bringingBack = false; if item.archived { toggleArchive() } } }
+        .onChange(of: ui.upgrading) { _, open in if !open { bringingBack = false } }
         .confirmationDialog("Delete \u{201C}\(available ? item.name : "")\u{201D}?", isPresented: $deleting, titleVisibility: .visible) {
             Button("Delete permanently", role: .destructive) {
                 do { try store.deleteItem(item); dismiss() } catch { self.error = error.plainMessage() }
@@ -711,7 +715,7 @@ struct ItemDetailView: View {
     }
 
     private func toggleArchive() {
-        if item.archived && !pro.allows(.item, count: store.activeItemCount) { ui.upgrading = true; return }
+        if item.archived && !pro.allows(.item, count: store.activeItemCount) { bringingBack = true; ui.upgrading = true; return }
         do { try store.setArchived(item, !item.archived) } catch { self.error = error.plainMessage() }
     }
 

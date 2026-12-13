@@ -2,6 +2,7 @@ import XCTest
 import CoreData
 import UIKit
 import PDFKit
+import SQLite3
 import StoreKit
 import StoreKitTest
 import UserNotifications
@@ -19,15 +20,19 @@ final class LocaliserTests: XCTestCase {
         let changes = Task { await pro.observeTransactions() }
         defer { changes.cancel() }
         await pro.refresh(); await pro.loadProduct()
-        _ = try XCTUnwrap(pro.product(.lifetime), "StoreKit did not load the local test product; do not enter an Apple account.")
+        let product = try XCTUnwrap(pro.product, "StoreKit did not load the local test product; do not enter an Apple account.")
+        XCTAssertEqual(product.id, ProPlan.lifetime.productID, "Unlimited is the one thing for sale")
+        XCTAssertEqual(product.type, .nonConsumable)
         XCTAssertFalse(pro.unlocked)
-        XCTAssertEqual(CreationKind.item.freeLimit, 15)
-        XCTAssertTrue(pro.allows(.item, count: 14)); XCTAssertFalse(pro.allows(.item, count: 15))
+        XCTAssertEqual(CreationKind.item.freeLimit, 25)
+        XCTAssertTrue(pro.allows(.item, count: 24)); XCTAssertFalse(pro.allows(.item, count: 25))
+        XCTAssertTrue(pro.allows(.home, count: 1)); XCTAssertFalse(pro.allows(.home, count: 2))
         XCTAssertTrue(pro.allows(.kit, count: 0)); XCTAssertFalse(pro.allows(.kit, count: 1))
         let store = try LocaliserStore(inMemory: true)
         let item = try store.addItem(name: "Keep after refund")
-        await pro.purchase(.lifetime)
+        await pro.purchase()
         XCTAssertTrue(pro.unlocked, pro.message ?? "No purchase message")
+        XCTAssertEqual(pro.message, "You have Hereabouts Unlimited.")
         XCTAssertEqual(pro.standing?.plan, .lifetime)
         XCTAssertTrue(pro.allows(.item, count: 500))
         let restored = ProAccess()
@@ -54,11 +59,11 @@ final class LocaliserTests: XCTestCase {
         session.resetToDefaultState(); session.disableDialogs = true; session.clearTransactions()
         defer { session.clearTransactions(); session.resetToDefaultState() }
         let pro = ProAccess()
-        // Until the App Store answers, the Pro screen shows a spinner rather than "Pro isn't available".
+        // Until the App Store answers, the Unlimited screen shows a spinner rather than "Unlimited isn't available".
         XCTAssertFalse(pro.productChecked)
         await pro.loadProduct()
         XCTAssertTrue(pro.productChecked)
-        _ = try XCTUnwrap(pro.product(.yearly), "StoreKit did not load the local test product; do not enter an Apple account.")
+        _ = try XCTUnwrap(pro.product, "StoreKit did not load the local test product; do not enter an Apple account.")
         try await session.setSimulatedError(.generic(.userCancelled), forAPI: .purchase)
         await pro.purchase()
         XCTAssertFalse(pro.unlocked); XCTAssertFalse(pro.busy); XCTAssertNotNil(pro.message)
@@ -69,7 +74,7 @@ final class LocaliserTests: XCTestCase {
         session.askToBuyEnabled = true
         await pro.purchase()
         XCTAssertFalse(pro.unlocked)
-        XCTAssertEqual(pro.message, "Waiting for approval. You can still use your free plan.")
+        XCTAssertEqual(pro.message, "Waiting for approval. You can keep using the free notebook.")
     }
 
     func testBackupRoundTripPreservesFilesDatesHistoryAndPacking() throws {
@@ -192,11 +197,11 @@ final class LocaliserTests: XCTestCase {
         let kit = try store.addKit(name: "Travel")
         try store.setKitEntry(kit: kit, name: "", item: item, unit: 1, perNight: false, condition: .always)
         try store.deleteItem(item)
-        XCTAssertEqual(store.undoableDeletion, "Passport")
+        XCTAssertEqual(store.undoable?.kind, .deleted("Passport"))
         XCTAssertTrue(store.items.isEmpty)
         XCTAssertEqual(kit.entries.first?.unlinked, true)
-        try store.undoLastDeletion()
-        XCTAssertNil(store.undoableDeletion)
+        try store.undoLastChange()
+        XCTAssertNil(store.undoable)
         let back = try XCTUnwrap(store.items.first)
         XCTAssertEqual(back.id, id)
         XCTAssertEqual(back.deadlines.count, 1); XCTAssertEqual(back.movements.count, 1)
@@ -204,11 +209,130 @@ final class LocaliserTests: XCTestCase {
         // Any other change closes the undo window.
         try store.deleteItem(back)
         try store.addPlace(name: "Shelf")
-        XCTAssertNil(store.undoableDeletion)
-        try store.undoLastDeletion()
+        XCTAssertNil(store.undoable)
+        try store.undoLastChange()
         XCTAssertTrue(store.items.isEmpty)
         // A fresh store reading the same data agrees.
         XCTAssertEqual(try store.context.count(for: NSFetchRequest<NSFetchRequestResult>(entityName: "Belonging")), 0)
+    }
+
+    // MARK: When the file fails partway
+
+    /// A notebook on disk, and a second way into its file, so a test can make one step of a change fail.
+    private func breakableNotebook() throws -> (store: LocaliserStore, run: @Sendable (String) throws -> Void) {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        addTeardownBlock { try? FileManager.default.removeItem(at: folder) }
+        let url = folder.appendingPathComponent("Notebook.sqlite")
+        return (try LocaliserStore(url: url), { sql in
+            struct Refused: Error { let why: String }
+            var file: OpaquePointer?
+            defer { sqlite3_close(file) }
+            guard sqlite3_open(url.path, &file) == SQLITE_OK, sqlite3_busy_timeout(file, 5000) == SQLITE_OK,
+                  sqlite3_exec(file, sql, nil, nil, nil) == SQLITE_OK else { throw Refused(why: String(cString: sqlite3_errmsg(file))) }
+        })
+    }
+    /// Adding a row to this table fails from now on, because it also asks for a table that isn't there.
+    private static func refusing(_ table: String) -> String { "CREATE TRIGGER refuse BEFORE INSERT ON \(table) BEGIN INSERT INTO nowhere VALUES (1); END" }
+
+    func testAnEraseThatCantFinishErasesNothing() throws {
+        let (store, run) = try breakableNotebook()
+        try store.addHome(name: "The boat")
+        try store.addItem(name: "Rope", place: try store.addPlace(name: "Locker"))
+        try run(Self.refusing("ZHOME"))
+        XCTAssertThrowsError(try store.resetLibrary())
+        XCTAssertEqual(store.items.map(\.name), ["Rope"], "Saying it didn't work has to mean nothing went")
+        XCTAssertEqual(store.homes.count, 2); XCTAssertEqual(store.places.count, 1)
+        XCTAssertFalse(store.context.hasChanges, "Nothing is left waiting for the next save")
+        XCTAssertEqual(try store.context.count(for: NSFetchRequest<NSFetchRequestResult>(entityName: "Belonging")), 1)
+        XCTAssertEqual(store.currentHome?.name, "The boat"); XCTAssertEqual(UserDefaults.standard.string(forKey: Home.nameKey), "The boat")
+        try run("DROP TRIGGER refuse")
+        try store.resetLibrary()
+        XCTAssertTrue(store.items.isEmpty); XCTAssertEqual(store.homes.count, 1)
+    }
+
+    /// When a restore can't be saved and the notebook can't be read again either, what was there before is still what's shown.
+    func testARestoreThatFailsTwiceKeepsTheHomesItHad() throws {
+        let source = try LocaliserStore(inMemory: true)
+        try source.addItem(name: "Kettle")
+        let (store, run) = try breakableNotebook()
+        try store.renameHome(XCTUnwrap(store.currentHome), to: "The flat")
+        try store.addItem(name: "Rope")
+        let before = try XCTUnwrap(store.currentHome)
+        nonisolated(unsafe) var refused: Error?
+        let token = NotificationCenter.default.addObserver(forName: .NSManagedObjectContextWillSave, object: store.context, queue: nil) { _ in
+            do { try run("ALTER TABLE ZBELONGING RENAME TO ZAWAY") } catch { refused = error }
+        }
+        defer { NotificationCenter.default.removeObserver(token) }
+        XCTAssertThrowsError(try store.restore(source.backup(), replacingExisting: true))
+        XCTAssertNil(refused)
+        XCTAssertEqual(store.homes, [before])
+        XCTAssertNotNil(store.homes.first?.managedObjectContext, "A home that was never saved isn't one to show")
+        XCTAssertEqual(store.currentHome?.name, "The flat")
+    }
+
+    /// Saved, but not read back: what was made private or deleted still has to leave Spotlight, reminders and the lists.
+    func testAFailedReadAfterSavingStillPassesTheChangeOn() throws {
+        let (store, run) = try breakableNotebook()
+        let passport = try store.addItem(name: "Passport"), ring = try store.addItem(name: "Ring"), kettle = try store.addItem(name: "Kettle")
+        nonisolated(unsafe) var refused: Error?
+        func failingToRead(_ change: () throws -> Void) rethrows {
+            let token = NotificationCenter.default.addObserver(forName: .NSManagedObjectContextDidSave, object: store.context, queue: nil) { _ in
+                do { try run("ALTER TABLE ZKIT RENAME TO ZAWAY") } catch { refused = error }
+            }
+            defer { NotificationCenter.default.removeObserver(token) }
+            try change()
+        }
+        var before = store.revision
+        try failingToRead { try store.editItem(passport, name: "Passport", place: nil, notes: "", aliases: "", photo: nil, isPrivate: true) }
+        XCTAssertNil(refused); XCTAssertTrue(store.isStale, "Settings says so")
+        XCTAssertGreaterThan(store.revision, before, "Spotlight, reminders and the screens follow this")
+        XCTAssertEqual(Set(Spotlight.indexable(store.items).map(\.id)), [ring.id, kettle.id])
+
+        func found(_ query: String, archived: Bool = false) -> [String] { ItemSearch.results(query: query, entries: store.searchIndex, archived: archived).map(\.name) }
+        try run("ALTER TABLE ZAWAY RENAME TO ZKIT")
+        try failingToRead { try store.editItem(passport, name: "Travel documents", place: nil, notes: "", aliases: "", photo: nil) }
+        XCTAssertEqual(found("travel documents"), ["Travel documents"], "Search has the new name"); XCTAssertEqual(found("passport"), [], "and not the old one")
+        try run("ALTER TABLE ZAWAY RENAME TO ZKIT")
+        try failingToRead { try store.setArchived(passport, true) }
+        XCTAssertEqual(found("travel documents"), []); XCTAssertEqual(found("travel documents", archived: true), ["Travel documents"])
+
+        try run("ALTER TABLE ZAWAY RENAME TO ZKIT")
+        before = store.revision
+        try failingToRead { try store.deleteItem(ring) }
+        XCTAssertGreaterThan(store.revision, before)
+        XCTAssertEqual(Set(store.items.map(\.name)), ["Travel documents", "Kettle"])
+        XCTAssertEqual(ItemSearch.results(query: "ring", entries: store.searchIndex, archived: false), [])
+
+        try run("ALTER TABLE ZAWAY RENAME TO ZKIT")
+        try store.confirm(kettle)
+        XCTAssertFalse(store.isStale, "Read back again, so there's nothing left to say")
+
+        let backup = try store.backup()
+        let original = try XCTUnwrap(store.currentHome).name
+        try store.addHome(name: "Other home")
+        try failingToRead { try store.restore(backup, replacingExisting: true) }
+        XCTAssertNil(refused); XCTAssertTrue(store.isStale)
+        XCTAssertEqual(store.currentHome?.name, original)
+        XCTAssertEqual(Home.name, original)
+        try run("ALTER TABLE ZAWAY RENAME TO ZKIT")
+        try failingToRead { try store.resetLibrary() }
+        XCTAssertNil(refused); XCTAssertTrue(store.isStale)
+        XCTAssertEqual(store.currentHome?.name, Home.defaultName)
+        try run("ALTER TABLE ZAWAY RENAME TO ZKIT")
+    }
+
+    func testAnUndoThatCantBeSavedLeavesTheDeletionStanding() throws {
+        let (store, run) = try breakableNotebook()
+        let passport = try store.addItem(name: "Passport")
+        try store.addItem(name: "Kettle")
+        try store.deleteItem(passport)
+        try run(Self.refusing("ZBELONGING"))
+        XCTAssertThrowsError(try store.undoLastChange())
+        XCTAssertNil(store.undoable)
+        XCTAssertEqual(UndoToast.stillSo(.deleted("Passport")), "\u{201C}Passport\u{201D} is still deleted.")
+        XCTAssertEqual(UndoToast.stillSo(.moved(3, to: "Garage")), "The move still stands.")
+        XCTAssertEqual(store.items.map(\.name), ["Kettle"])
+        XCTAssertFalse(store.context.hasChanges)
     }
 
     func testNotificationTappedBeforeLibraryOpensIsReplayed() throws {
@@ -247,6 +371,13 @@ final class LocaliserTests: XCTestCase {
         XCTAssertEqual(store.openedItem, item.id)
         service.receive(ReminderService.Tap(userInfo: ["ritual": "recap"], action: UNNotificationDefaultActionIdentifier))
         XCTAssertEqual(service.openedRitual, "recap")
+        // "Leaving tomorrow" says which trip. One set by an earlier version doesn't.
+        let trip = UUID()
+        service.receive(ReminderService.Tap(userInfo: ReminderService.info("trip", trip: trip), action: UNNotificationDefaultActionIdentifier))
+        XCTAssertEqual(service.openedRitual, "trip")
+        XCTAssertEqual(service.openedTrip, trip)
+        service.receive(ReminderService.Tap(userInfo: ["ritual": "trip"], action: UNNotificationDefaultActionIdentifier))
+        XCTAssertNil(service.openedTrip)
         store.openedItem = nil
         service.receive(ReminderService.Tap(userInfo: ["deadlineID": "not a uuid"], action: UNNotificationDefaultActionIdentifier))
         XCTAssertNil(store.openedItem)
@@ -275,15 +406,62 @@ final class LocaliserTests: XCTestCase {
         XCTAssertNil(store.textRequest)
     }
 
-    /// The reminder's one button. It opens the app, so it asks for the phone to be unlocked, and nothing is sent from the Lock Screen.
-    func testAskBackRemindersOfferTextThem() throws {
-        let category = ReminderService.askBackCategory
+    /// Text them opens the app, so it asks for the phone to be unlocked, and nothing is sent from the Lock Screen. It's back
+    /// and Ask again next week answer without opening Hereabouts, but only once the phone is unlocked (Dec 2026).
+    func testAskBackRemindersOfferTheirButtons() throws {
+        let category = ReminderService.askBackCategory(texting: true)
         XCTAssertEqual(category.identifier, ReminderService.askBackCategoryID)
-        XCTAssertEqual(category.actions.map(\.identifier), [ReminderService.textAction])
-        let action = try XCTUnwrap(category.actions.first)
-        XCTAssertEqual(action.title, "Text them")
-        XCTAssertTrue(action.options.contains(.foreground), "It opens Hereabouts, where the note is written")
-        XCTAssertFalse(action.options.contains(.destructive))
+        XCTAssertEqual(category.actions.map(\.identifier), [ReminderService.textAction, ReminderService.backAction, ReminderService.laterAction])
+        XCTAssertEqual(category.actions.map(\.title), ["Text them", "It's back", "Ask again next week"])
+        let text = try XCTUnwrap(category.actions.first)
+        XCTAssertTrue(text.options.contains(.foreground), "It opens Hereabouts, where the note is written")
+        for action in category.actions {
+            XCTAssertFalse(action.options.contains(.destructive))
+            XCTAssertTrue(action.options.contains(.foreground) || action.options.contains(.authenticationRequired), "\(action.title) needs the phone unlocked")
+        }
+        XCTAssertEqual(ReminderService.askBackCategory(texting: false).actions.map(\.identifier), [ReminderService.backAction, ReminderService.laterAction], "No Messages, no Text them")
+    }
+
+    /// The answers act on the loan the reminder was for, and only while it's still out.
+    func testItsBackAndAskAgainFromAReminder() throws {
+        let store = try LocaliserStore(inMemory: true)
+        let shed = try store.addPlace(name: "Shed")
+        let drill = try store.addItem(name: "Cordless drill", place: shed)
+        let today = CalendarDay(.now)
+        let firstLoan = Date(timeIntervalSince1970: 1_800_000_000)
+        let deadline = try XCTUnwrap(store.lend(drill, to: "Sam", askBackOn: XCTUnwrap(today.adding(days: 1)), on: firstLoan))
+        let previous = UNUserNotificationCenter.current().delegate
+        defer { UNUserNotificationCenter.current().delegate = previous }
+        let service = ReminderService()
+        service.store = store
+        // Ask again next week moves the date a week on and keeps it lent.
+        let firstDay = deadline.dayString
+        service.receive(ReminderService.Tap(userInfo: ["deadlineID": deadline.id.uuidString, "lentAt": firstLoan.timeIntervalSince1970, "day": firstDay], action: ReminderService.laterAction))
+        XCTAssertEqual(deadline.day, today.adding(days: 8))
+        // The same reminder again, or one that doesn't say which loan or date it was for, changes nothing.
+        service.receive(ReminderService.Tap(userInfo: ["deadlineID": deadline.id.uuidString, "lentAt": firstLoan.timeIntervalSince1970, "day": firstDay], action: ReminderService.laterAction))
+        service.receive(ReminderService.Tap(userInfo: ["deadlineID": deadline.id.uuidString, "lentAt": firstLoan.timeIntervalSince1970], action: ReminderService.laterAction))
+        service.receive(ReminderService.Tap(userInfo: ["deadlineID": deadline.id.uuidString], action: ReminderService.backAction))
+        XCTAssertEqual(deadline.day, today.adding(days: 8), "A date changed since the reminder isn't moved again")
+        XCTAssertTrue(drill.isLent)
+        XCTAssertNil(store.openedItem, "Neither answer opens the app")
+        // A reminder from an earlier loan does nothing to this one.
+        try store.lend(drill, to: "Alex", askBackOn: XCTUnwrap(today.adding(days: 3)), on: firstLoan.addingTimeInterval(86_400))
+        service.receive(ReminderService.Tap(userInfo: ["deadlineID": deadline.id.uuidString, "lentAt": firstLoan.timeIntervalSince1970], action: ReminderService.backAction))
+        XCTAssertTrue(drill.isLent, "Lent again since, so the old reminder can't close it")
+        XCTAssertEqual(deadline.day, today.adding(days: 3))
+        // It's back closes the loan, counts as seeing it, and keeps where it lives.
+        service.receive(ReminderService.Tap(userInfo: ["deadlineID": deadline.id.uuidString, "lentAt": firstLoan.addingTimeInterval(86_400).timeIntervalSince1970], action: ReminderService.backAction))
+        XCTAssertFalse(drill.isLent)
+        XCTAssertEqual(drill.place, shed)
+        XCTAssertEqual(deadline.decision, .returned)
+        XCTAssertEqual(drill.movements.first { $0.kind == .back }?.summary, "Back from Alex")
+        // Once it's back, a second tap on an old reminder changes nothing.
+        let moves = drill.movements.count
+        service.receive(ReminderService.Tap(userInfo: ["deadlineID": deadline.id.uuidString], action: ReminderService.backAction))
+        service.receive(ReminderService.Tap(userInfo: ["deadlineID": deadline.id.uuidString], action: ReminderService.laterAction))
+        XCTAssertEqual(drill.movements.count, moves)
+        XCTAssertEqual(deadline.day, today.adding(days: 3), "A closed date isn't moved")
     }
 
     /// The note Messages opens with. The lender picks who it goes to in Messages, so Hereabouts never needs a number.
@@ -314,7 +492,19 @@ final class LocaliserTests: XCTestCase {
         try store.lend(kettle, to: "Sam", askBackOn: XCTUnwrap(CalendarDay(stored: "2030-01-01")))
         XCTAssertTrue(store.inventoryCSV().contains("\"Ask for it back 2030-01-01\""))
         XCTAssertEqual(try store.backup().contents, "2 things and 1 date")
+        // Photos are only in a backup when they're chosen, and it says how many are.
+        let pictured = try store.addItem(name: "Vase", photo: Data([1, 2, 3]))
+        XCTAssertTrue(try store.backup().photos.isEmpty); XCTAssertEqual(try store.backup().contents, "3 things and 1 date")
+        XCTAssertEqual(try store.backup(attachmentIDs: [pictured.id]).photos, [pictured.id])
+        XCTAssertEqual(try store.backup(attachmentIDs: [pictured.id]).contents, "3 things, 1 photo and 1 date")
         XCTAssertEqual(LibraryBackup(records: []).contents, "An empty notebook")
+        // Restoring says which photos it would cost: one it has no copy of, and one that has been replaced since.
+        let older = try store.backup(attachmentIDs: [pictured.id])
+        XCTAssertEqual(older.photosMissing(from: store.items), 0)
+        try store.editItem(pictured, name: "Vase", place: nil, notes: "", aliases: "", photo: Data([4, 5, 6]))
+        XCTAssertEqual(older.photos, [pictured.id]); XCTAssertEqual(older.photosMissing(from: store.items), 1, "The same thing, another picture")
+        try store.addItem(name: "Lamp", photo: Data([7]))
+        XCTAssertEqual(older.photosMissing(from: store.items), 2); XCTAssertEqual(try store.backup().photosMissing(from: store.items), 2)
     }
 
     /// Writes a return date, a warranty date and a receipt scan straight into the store, the way a version
@@ -465,11 +655,11 @@ final class LocaliserTests: XCTestCase {
         let store = try LocaliserStore(inMemory: true)
         let garage = try store.addPlace(name: "Garage")
         let shelf = try store.addPlace(name: "Shelf", parent: garage)
-        XCTAssertEqual(store.deepestExistingPlace(forPath: "garage > shelf"), shelf)
+        XCTAssertEqual(try store.levels(ofPath: "garage > shelf").found, shelf)
         // The chooser checks this before creating anything, so "Garage › Shelf › Box" can't be made inside Garage
         // while Garage is the place being edited, and nothing is left behind.
-        XCTAssertEqual(store.deepestExistingPlace(forPath: "Garage › Shelf › Box"), shelf)
-        XCTAssertNil(store.deepestExistingPlace(forPath: "Loft / Box"))
+        XCTAssertEqual(try store.levels(ofPath: "Garage › Shelf › Box").found, shelf)
+        XCTAssertNil(try store.levels(ofPath: "Loft / Box").found)
         XCTAssertEqual(store.places.count, 2)
     }
 
@@ -490,25 +680,12 @@ final class LocaliserTests: XCTestCase {
         XCTAssertEqual(item.place, box)
     }
 
-    func testSearchAndAmbiguousCaptureSuggestions() {
+    func testSearchScores() {
         XCTAssertEqual(ItemSearch.score(query: "passport", name: "Passport", aliases: "Travel ID", place: "Drawer", notes: ""), 1000)
         XCTAssertEqual(ItemSearch.score(query: "travel id", name: "Passport", aliases: "Travel ID", place: "Drawer", notes: ""), 950)
-        XCTAssertEqual(ItemSearch.score(query: "passprt", name: "Passport", aliases: "", place: "", notes: ""), 600)
+        XCTAssertEqual(ItemSearch.score(query: "passprt", name: "Passport", aliases: "", place: "", notes: ""), 245)
         XCTAssertNil(ItemSearch.score(query: "potato", name: "Passport", aliases: "", place: "", notes: ""))
-        let id = UUID()
-        XCTAssertEqual(ItemSearch.suggestion("Keys are missing", places: []), nil)
-        XCTAssertEqual(ItemSearch.suggestion("Keys in Drawer", places: [(id, "Drawer")])?.placeID, id)
-        XCTAssertNil(ItemSearch.suggestion("Keys in Drawer", places: [(id, "Drawer"), (UUID(), "Drawer")])?.placeID)
-        XCTAssertEqual(ItemSearch.suggestion("Keys in New box", places: [])?.unrecognizedPlace, "New box")
-        XCTAssertEqual(ItemSearch.suggestion("Keys in Drawer", places: [(id, "Bedroom › Drawer")])?.placeID, id)
-        XCTAssertNil(ItemSearch.suggestion("Keys in Drawer", places: [(id, "Bedroom › Drawer"), (UUID(), "Office › Drawer")])?.placeID)
-        XCTAssertEqual(ItemSearch.score(query: "drawr", name: "Keys", aliases: "", place: "Bedroom › Drawer", notes: ""), 500)
-        // The editor's own hint has to work.
-        let drawer = UUID()
-        let hint = ItemSearch.suggestion("passport in the bedroom drawer", places: [(drawer, "Bedroom › Drawer"), (UUID(), "Office › Drawer")])
-        XCTAssertEqual(hint, .init(name: "passport", placeID: drawer, unrecognizedPlace: nil))
-        XCTAssertEqual(ItemSearch.suggestion("My keys are in the hall closet", places: [(id, "Hall closet")]), .init(name: "keys", placeID: id, unrecognizedPlace: nil))
-        XCTAssertEqual(ItemSearch.suggestion("Tent in the loft", places: [])?.unrecognizedPlace, "loft")
+        XCTAssertEqual(ItemSearch.score(query: "drawr", name: "Keys", aliases: "", place: "Bedroom › Drawer", notes: ""), 245)
     }
 
     func testOldHistoryIsTrimmedFromTheLibraryFile() throws {
@@ -575,6 +752,69 @@ final class LocaliserTests: XCTestCase {
         XCTAssertEqual(ItemSearch.results(query: "permit", entries: store.searchIndex, archived: true).first?.id, passport.id)
         try store.deleteItem(passport)
         XCTAssertTrue(ItemSearch.results(query: "permit", entries: store.searchIndex, archived: true).isEmpty)
+    }
+
+    /// Everything that reads the whole notebook, over a large one on disk: 5,000 things in 600 places with 25,000 moves behind
+    /// them. Prints how long each takes, and holds an optimized build to a budget.
+    func testEverydayChangesAtFiveThousandItems() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let store = try LocaliserStore(url: directory.appendingPathComponent("Large.sqlite"))
+        func insert<T: NSManagedObject>(_ name: String) -> T { NSEntityDescription.insertNewObject(forEntityName: name, into: store.context) as! T }
+        let home = try XCTUnwrap(store.currentHome)
+        var places: [Place] = []
+        for index in 0..<600 {
+            let place: Place = insert("Place")
+            place.id = UUID(); place.name = "Place \(index)"; place.home = home
+            place.parent = index < 12 ? nil : places[index < 120 ? index % 12 : 12 + index % 108]
+            places.append(place)
+        }
+        for index in 0..<5_000 {
+            let item: Belonging = insert("Belonging")
+            item.id = UUID(); item.name = "Household item \(index)"; item.home = home; item.place = places[index % 600]
+            item.aliases = index % 4 == 0 ? "Spare object \(index)" : ""; item.notes = index % 5 < 2 ? "Saved household belonging" : ""
+            item.archived = index % 20 == 19; item.createdAt = Date(timeIntervalSince1970: Double(index) * 10_000); item.confirmedAt = item.createdAt
+            for move in 0..<5 {
+                let movement: Movement = insert("Movement")
+                movement.id = UUID(); movement.item = item; movement.date = item.createdAt.addingTimeInterval(Double(move) * 86_400)
+                movement.fromPath = places[(index + move) % 600].path; movement.toPath = places[(index + move + 1) % 600].path
+            }
+        }
+        try store.context.save(); try store.refresh()
+        let kit = try store.addKit(name: "Big")
+        for item in store.items.filter({ !$0.archived }).prefix(60) { try store.setKitEntry(kit: kit, name: "", item: item, unit: 1, perNight: false, condition: .always) }
+        let trip = try store.addTrip(TripDetails(name: "Trip", start: CalendarDay(.now), end: CalendarDay(.now)), kit: kit)
+
+        /// The middle and the slowest of a few, so one hiccup on a busy Mac doesn't decide it.
+        func time(_ what: String, budget: Double, times: Int = 5, _ work: (Int) throws -> Void) rethrows {
+            let all = try (0..<times).map { turn in
+                let spent = try ContinuousClock().measure { try work(turn) }.components
+                return Double(spent.seconds) * 1_000 + Double(spent.attoseconds) / 1e15
+            }.sorted()
+            print("SPEED_5000 \(what): middle \(Int(all[times / 2])) ms, slowest \(Int(all[times - 1])) ms, budget \(Int(budget)) ms")
+            #if !DEBUG
+            XCTAssertLessThan(all[times / 2], budget, "\(what) is over budget with 5,000 things")
+            #endif
+        }
+        let free = store.items.filter { !$0.archived && $0.tripEntries.isEmpty }
+        try time("add a thing", budget: 100) { try store.addItem(name: "New \($0)", place: places[$0]) }
+        try time("move a thing", budget: 100) { try store.move(free[$0], to: places[500 + $0]) }
+        try time("add a place", budget: 100) { try store.addPlace(name: "Nook \($0)", parent: places[0]) }
+        try time("pack a thing", budget: 100) { try store.pack(trip.entries.sorted { $0.name < $1.name }[$0], count: 1) }
+        try time("add 12 things", budget: 400) { turn in try store.addItems(named: (0..<12).map { "Shelf \(turn) \($0)" }, place: places[3]) }
+        try time("add three places and a thing", budget: 400) { turn in try store.together { try store.addItem(name: "Deep \(turn)", place: store.place(forPath: "One \(turn) › Two › Three")) } }
+        try time("move 50 things", budget: 500) { turn in try store.moveTogether(free[(turn * 50 + 100)..<(turn * 50 + 150)].map(\.id), to: places[turn]) }
+        try time("undo moving 50", budget: 500, times: 1) { _ in try store.undoLastChange() }
+        time("recent places", budget: 100) { _ in XCTAssertEqual(store.recentPlaces().count, 5) }
+        time("recently put away", budget: 100) { _ in XCTAssertEqual(store.recentlyPutAway().count, 3) }
+        time("monthly check", budget: 100) { _ in _ = Rituals.stale(store.items) }
+        time("all things by name", budget: 100) { _ in XCTAssertGreaterThan(AllThings.things(in: store, home: home, .active).count, 4_000) }
+        let photo = try XCTUnwrap(PhotoResize.jpeg(UIGraphicsImageRenderer(size: CGSize(width: 2400, height: 1800)).image { drawing in
+            for spot in 0..<3_000 { UIColor(hue: CGFloat(spot % 97) / 97, saturation: 0.6, brightness: 0.8, alpha: 1).setFill(); drawing.fill(CGRect(x: spot * 37 % 2_400, y: spot * 53 % 1_800, width: 90, height: 60)) }
+        }))
+        time("photos for 10 rows", budget: 100) { _ in for _ in 0..<10 { XCTAssertEqual(PhotoResize.thumbnail(photo, pixels: 288)?.width, 288) } }
+        time("count a big room", budget: 100) { _ in XCTAssertGreaterThan(places[0].activeItemCount, 300) }
     }
 
     func testMigrationPreservesExistingItemPhotoAndPlace() throws {
@@ -694,7 +934,7 @@ final class LocaliserTests: XCTestCase {
             XCTAssertFalse(request.content.body.contains("12345")); XCTAssertFalse(request.content.body.contains("Sensitive"))
             XCTAssertEqual(request.content.title, "Lent out")
             XCTAssertEqual(request.content.body, "Ask for something back.")
-            XCTAssertEqual(request.content.categoryIdentifier, ReminderService.askBackCategoryID, "Text them is the one button")
+            XCTAssertEqual(request.content.categoryIdentifier, ReminderService.askBackCategoryID, "The ask-back buttons")
             let trigger = try XCTUnwrap(request.trigger as? UNCalendarNotificationTrigger)
             XCTAssertFalse(trigger.repeats); XCTAssertEqual(trigger.dateComponents.hour, 9)
         }
@@ -877,6 +1117,16 @@ final class LocaliserTests: XCTestCase {
         XCTAssertFalse(try store.backup().records.contains { ["Belonging", "Deadline", "Movement", "ScanRecord"].contains($0.entity) })
     }
 
+    /// The introduction's Siri phrase uses the thing's name as it would be said.
+    func testTheIntroductionSaysTheNameAsSpoken() {
+        XCTAssertEqual(FindThingIntent.spokenName("Spare keys"), "spare keys")
+        XCTAssertEqual(FindThingIntent.spokenName("Passport"), "passport")
+        XCTAssertEqual(FindThingIntent.spokenName("IKEA box"), "IKEA box")
+        XCTAssertEqual(FindThingIntent.spokenName("X"), "x")
+        for plural in ["spare keys", "sunglasses", "phone chargers"] { XCTAssertTrue(FindThingIntent.soundsPlural(plural), plural) }
+        for single in ["passport", "tape measure", "compass", "IKEA box"] { XCTAssertFalse(FindThingIntent.soundsPlural(single), single) }
+    }
+
     func testReplayingTheIntroductionAtTheLimitSaysWhy() {
         let free = ProAccess()
         let atLimit = free.allows(.item, count: CreationKind.item.freeLimit)
@@ -898,12 +1148,12 @@ final class LocaliserTests: XCTestCase {
     // MARK: Automatic backups (M59)
 
     /// A backup maker pointed at a fresh folder and a private defaults suite, with its own clock.
-    private func backupMaker(pro: Bool = true, folder: URL? = nil, at start: Date = Date(timeIntervalSince1970: 1_800_000_000)) throws -> (maker: AutomaticBackups, clock: Clock, folder: URL) {
+    private func backupMaker(folder: URL? = nil, at start: Date = Date(timeIntervalSince1970: 1_800_000_000)) throws -> (maker: AutomaticBackups, clock: Clock, folder: URL) {
         let folder = folder ?? FileManager.default.temporaryDirectory.appendingPathComponent("AutoBackups-\(UUID().uuidString)")
         addTeardownBlock { try? FileManager.default.removeItem(at: folder) }
         let defaults = try XCTUnwrap(UserDefaults(suiteName: "AutoBackups.\(UUID().uuidString)"))
         let clock = Clock(now: start)
-        return (AutomaticBackups(folder: folder, now: { clock.now }, isPro: pro, defaults: defaults), clock, folder)
+        return (AutomaticBackups(folder: folder, now: { clock.now }, defaults: defaults), clock, folder)
     }
     /// The test sets the time between runs, never while one is running, so sharing it with the background task is safe.
     final class Clock: @unchecked Sendable { var now: Date; init(now: Date) { self.now = now } }
@@ -926,6 +1176,16 @@ final class LocaliserTests: XCTestCase {
         XCTAssertEqual(backupFiles(folder).count, 2)
         guard case .skipped = await maker.runIfDue(store: store) else { return XCTFail("Never twice in a day") }
         XCTAssertEqual(maker.lastBackup, clock.now)
+        // "Back up now" doesn't wait for the week, or for the switch. Settings says what the last one holds.
+        XCTAssertEqual(maker.defaults.string(forKey: AutomaticBackups.contentsKey), "1 thing")
+        XCTAssertEqual(maker.defaults.object(forKey: AutomaticBackups.localKey) as? Bool, false, "And where it went: this folder isn't the phone's own")
+        clock.now = clock.now.addingTimeInterval(60); maker.enabled = false
+        try store.addItem(name: "Keys")
+        guard case .skipped = await maker.runIfDue(store: store) else { return XCTFail("Switched off") }
+        guard case .wrote = await maker.run(store: store) else { return XCTFail("Asked for, so it's saved") }
+        XCTAssertEqual(backupFiles(folder).count, 3); XCTAssertEqual(maker.lastBackup, clock.now)
+        XCTAssertEqual(maker.defaults.string(forKey: AutomaticBackups.contentsKey), "2 things")
+        guard case .skipped = try await maker.run(store: LocaliserStore(inMemory: true)) else { return XCTFail("An empty notebook is never backed up") }
     }
 
     /// A weekly backup that couldn't be saved (iCloud Drive full, say) is shown in Settings until one works (M64 audit).
@@ -960,20 +1220,124 @@ final class LocaliserTests: XCTestCase {
         XCTAssertEqual(files, files.sorted(), "Names sort by date")
     }
 
-    func testLapsedProAndTheSwitchStopNewBackupsButKeepOldOnes() async throws {
+    /// Automatic backups are free for everyone (pricing change, Dec 2026). Only the switch stops them, and it never
+    /// deletes a backup that was already saved.
+    func testTheSwitchStopsNewBackupsButKeepsOldOnes() async throws {
         let store = try LocaliserStore(inMemory: true)
         _ = try store.addItem(name: "Passport", place: nil)
         let start = Date(timeIntervalSince1970: 1_800_000_000)
-        let (pro, clock, folder) = try backupMaker(at: start)
-        guard case .wrote = await pro.runIfDue(store: store) else { return XCTFail() }
+        let (maker, clock, folder) = try backupMaker(at: start)
+        guard case .wrote = await maker.runIfDue(store: store) else { return XCTFail("A free notebook is backed up too") }
         let before = backupFiles(folder)
         clock.now = start.addingTimeInterval(30 * 86_400)
-        var lapsed = pro; lapsed.isPro = false
-        guard case .skipped = await lapsed.runIfDue(store: store) else { return XCTFail("Lapsed Pro makes no new backup") }
+        maker.enabled = false
+        guard case .skipped = await maker.runIfDue(store: store) else { return XCTFail("Switched off") }
         XCTAssertEqual(backupFiles(folder), before, "Saved backups are never deleted")
-        pro.enabled = false
-        guard case .skipped = await pro.runIfDue(store: store) else { return XCTFail("Switched off") }
-        XCTAssertEqual(backupFiles(folder), before)
+    }
+
+    /// An empty notebook (a fresh install, or one that failed to load its records) is never backed up, so weekly
+    /// copies of nothing can't push good backups out of the newest five.
+    func testAnEmptyNotebookIsNotBackedUpOverGoodOnes() async throws {
+        let store = try LocaliserStore(inMemory: true)
+        let start = Date(timeIntervalSince1970: 1_800_000_000)
+        let (maker, clock, folder) = try backupMaker(at: start)
+        guard case .skipped = await maker.runIfDue(store: store) else { return XCTFail("Nothing to back up yet") }
+        XCTAssertTrue(backupFiles(folder).isEmpty)
+        XCTAssertNil(maker.lastBackup)
+        let passport = try store.addItem(name: "Passport", place: nil)
+        guard case .wrote = await maker.runIfDue(store: store) else { return XCTFail("The first thing is backed up the same day") }
+        try store.deleteItem(passport)
+        for week in 1...8 {
+            clock.now = start.addingTimeInterval(Double(week) * 7 * 86_400)
+            guard case .skipped = await maker.runIfDue(store: store) else { return XCTFail("Week \(week): an emptied notebook isn't backed up") }
+        }
+        XCTAssertEqual(backupFiles(folder).count, 1, "The backup with the passport in it stays")
+    }
+
+    /// When a notebook suddenly shrinks to under half its size, the last backup from before is kept beyond the newest
+    /// five, so a mistake noticed weeks later can still be undone.
+    func testASuddenShrinkKeepsTheLastFullBackup() async throws {
+        let store = try LocaliserStore(inMemory: true)
+        var things: [Belonging] = []
+        for index in 0..<10 { things.append(try store.addItem(name: "Thing \(index)", place: nil)) }
+        let start = Date(timeIntervalSince1970: 1_800_000_000)
+        let (maker, clock, folder) = try backupMaker(at: start)
+        guard case .wrote(let full) = await maker.runIfDue(store: store) else { return XCTFail() }
+        for thing in things.dropFirst(2) { try store.deleteItem(thing) }
+        for week in 1...7 {
+            clock.now = start.addingTimeInterval(Double(week) * 7 * 86_400)
+            guard case .wrote = await maker.runIfDue(store: store) else { return XCTFail("Week \(week) still writes") }
+        }
+        let files = backupFiles(folder)
+        XCTAssertEqual(files.count, AutomaticBackups.keep + 1, "The newest five, and the full one")
+        XCTAssertTrue(files.contains(full.lastPathComponent), "The backup from before the shrink is kept")
+        let kept = try XCTUnwrap(maker.saved().first { $0.url.lastPathComponent == full.lastPathComponent })
+        let file = try await AutomaticBackups.load(kept)
+        XCTAssertEqual(file.records.filter { $0.entity == "Belonging" }.count, 10)
+    }
+
+    /// Places and history don't hide a loss: most of the things gone is a shrink however much else there is.
+    func testLosingMostThingsCountsAmongManyPlaces() async throws {
+        let store = try LocaliserStore(inMemory: true)
+        var things: [Belonging] = []
+        for index in 0..<10 { things.append(try store.addItem(name: "Thing \(index)")) }
+        for index in 0..<30 { try store.addPlace(name: "Place \(index)") }
+        let start = Date(timeIntervalSince1970: 1_800_000_000)
+        let (maker, clock, folder) = try backupMaker(at: start)
+        guard case .wrote(let full) = await maker.runIfDue(store: store) else { return XCTFail() }
+        for thing in things.dropFirst(2) { try store.deleteItem(thing) }
+        for week in 1...7 {
+            clock.now = start.addingTimeInterval(Double(week) * 7 * 86_400)
+            guard case .wrote = await maker.runIfDue(store: store) else { return XCTFail("Week \(week) still writes") }
+        }
+        XCTAssertEqual(backupFiles(folder).count, AutomaticBackups.keep + 1)
+        XCTAssertTrue(backupFiles(folder).contains(full.lastPathComponent), "42 records are now 33, but 10 things are now 2")
+    }
+
+    /// After a reinstall, or on a second device that saves to the same iCloud Drive folder, nothing is remembered about the
+    /// backups already there. A nearly empty notebook still can't push the full one out.
+    func testANewInstallKeepsTheFullBackupItFinds() async throws {
+        let full = try LocaliserStore(inMemory: true)
+        for index in 0..<10 { _ = try full.addItem(name: "Thing \(index)", place: nil) }
+        let start = Date(timeIntervalSince1970: 1_800_000_000)
+        let (before, beforeClock, folder) = try backupMaker(at: start)
+        for week in 0..<5 {
+            beforeClock.now = start.addingTimeInterval(Double(week) * 7 * 86_400)
+            guard case .wrote = await before.runIfDue(store: full) else { return XCTFail("Week \(week) should write") }
+        }
+        let fresh = try LocaliserStore(inMemory: true)
+        _ = try fresh.addItem(name: "Passport", place: nil)
+        let (after, afterClock, _) = try backupMaker(folder: folder, at: start)
+        for week in 5..<15 {
+            afterClock.now = start.addingTimeInterval(Double(week) * 7 * 86_400)
+            guard case .wrote = await after.runIfDue(store: fresh) else { return XCTFail("Week \(week) should write") }
+        }
+        let files = backupFiles(folder)
+        XCTAssertEqual(files.count, AutomaticBackups.keep + 1, "The newest five, and one full one")
+        let kept = try XCTUnwrap(after.saved().last)
+        let file = try await AutomaticBackups.load(kept)
+        XCTAssertEqual(file.records.filter { $0.entity == "Belonging" }.count, 10)
+        // Once the notebook has grown again, the old one goes like any other.
+        for index in 0..<9 { _ = try fresh.addItem(name: "Again \(index)", place: nil) }
+        afterClock.now = start.addingTimeInterval(15 * 7 * 86_400)
+        _ = await after.runIfDue(store: fresh)
+        XCTAssertEqual(backupFiles(folder).count, AutomaticBackups.keep)
+    }
+
+    /// Ordinary growth and small tidy-ups rotate normally: only a drop to under half keeps an extra file.
+    func testSmallChangesRotateNormally() async throws {
+        let store = try LocaliserStore(inMemory: true)
+        var things: [Belonging] = []
+        for index in 0..<10 { things.append(try store.addItem(name: "Thing \(index)", place: nil)) }
+        let start = Date(timeIntervalSince1970: 1_800_000_000)
+        let (maker, clock, folder) = try backupMaker(at: start)
+        _ = await maker.runIfDue(store: store)
+        try store.deleteItem(things[0]); try store.deleteItem(things[1])
+        for week in 1...7 {
+            clock.now = start.addingTimeInterval(Double(week) * 7 * 86_400)
+            _ = await maker.runIfDue(store: store)
+        }
+        XCTAssertEqual(backupFiles(folder).count, AutomaticBackups.keep)
     }
 
     func testASavedBackupRestoresIntoAFreshNotebook() async throws {
@@ -1019,6 +1383,11 @@ final class LocaliserTests: XCTestCase {
         XCTAssertEqual(AutomaticBackups.realName(ofPlaceholder: ".\(name).icloud"), name)
         XCTAssertNil(AutomaticBackups.realName(ofPlaceholder: name))
         XCTAssertNil(AutomaticBackups.date(fromFileName: ".Other file.json.icloud"))
+        // The letters that keep two made in the same second apart. Anything else after the time isn't one of ours to tidy away.
+        let tagged = AutomaticBackups.fileName(for: date, tag: "0A1B2C3D")
+        XCTAssertEqual(AutomaticBackups.date(fromFileName: tagged), date)
+        XCTAssertEqual(AutomaticBackups.date(fromFileName: ".\(tagged).icloud"), date)
+        for other in ["copy", "2", "0A1B2C3Z", ""] { XCTAssertNil(AutomaticBackups.date(fromFileName: name.replacingOccurrences(of: ".json", with: " \(other).json")), other) }
     }
 
     func testPlaceholdersAreListedAndCountTowardsTheFiveKept() async throws {
@@ -1040,10 +1409,22 @@ final class LocaliserTests: XCTestCase {
             clock.now = start.addingTimeInterval(Double(week) * 7 * 86_400)
             guard case .wrote = await maker.runIfDue(store: store) else { return XCTFail("Week \(week) should write") }
         }
+        // Four here and one placeholder make five. The two older ones can't be read yet, so they might be the only full
+        // backups: they're left until they can be.
         let after = maker.saved()
-        XCTAssertEqual(after.count, 5, "Placeholders count towards the five")
-        XCTAssertEqual(after.filter(\.isPlaceholder).count, 1, "The two oldest placeholders were pruned")
-        XCTAssertEqual(backupFiles(folder).filter { $0.hasSuffix(".icloud") }.count, 1)
+        XCTAssertEqual(after.count, 7)
+        XCTAssertEqual(after.prefix(5).filter(\.isPlaceholder).count, 1, "Placeholders count towards the five")
+        // Downloaded, the older two hold no more than the notebook does, so they go at the next backup.
+        let file = try Data(contentsOf: after[0].url)
+        for old in after.suffix(2) {
+            try FileManager.default.removeItem(at: old.fileURL)
+            try file.write(to: old.url)
+        }
+        clock.now = start.addingTimeInterval(4 * 7 * 86_400)
+        guard case .wrote = await maker.runIfDue(store: store) else { return XCTFail("The next week writes") }
+        let later = maker.saved()
+        XCTAssertEqual(later.filter { !$0.isPlaceholder }.count, 5, "Back to the newest five")
+        XCTAssertEqual(later.filter(\.isPlaceholder).count, 1, "The last placeholder waits to be read too")
     }
 
     func testAPlaceholderThatCannotBeDownloadedSaysSo() async throws {
@@ -1076,9 +1457,53 @@ final class LocaliserTests: XCTestCase {
         let (maker, _, folder) = try backupMaker()
         async let first = maker.runIfDue(store: store)
         async let second = maker.runIfDue(store: store)
-        _ = await (first, second)
+        var wrote = 0, skipped = 0
+        for outcome in await [first, second] {
+            switch outcome { case .wrote: wrote += 1; case .skipped: skipped += 1; case .failed(let error): XCTFail("\(error)") }
+        }
+        XCTAssertEqual([wrote, skipped], [1, 1])
         XCTAssertEqual(backupFiles(folder).count, 1)
     }
+
+    /// Two phones can save to the same iCloud Drive folder, and the clock only counts seconds.
+    func testTwoBackupsInTheSameSecondAreBothKept() async throws {
+        let (maker, clock, folder) = try backupMaker()
+        let full = try LocaliserStore(inMemory: true), small = try LocaliserStore(inMemory: true)
+        for index in 0..<9 { try full.addItem(name: "Thing \(index)") }
+        try small.addItem(name: "Only one")
+        for store in [full, small] { guard case .wrote = await maker.run(store: store) else { return XCTFail("Both are written") } }
+        XCTAssertEqual(backupFiles(folder).count, 2)
+        XCTAssertEqual(maker.saved().map(\.date), [clock.now, clock.now])
+        var contents: Set<String> = []
+        for saved in maker.saved() { contents.insert(try await AutomaticBackups.load(saved).contents) }
+        XCTAssertEqual(contents, ["9 things", "1 thing"])
+    }
+
+    /// A phone whose clock was once wrong can leave backups dated ahead of today. They never push out the one just made, or
+    /// the good ones after it.
+    func testBackupsDatedAheadOfTheClockNeverPushOutTheNewOnes() async throws {
+        let store = try LocaliserStore(inMemory: true)
+        _ = try store.addItem(name: "Passport")
+        let start = Date(timeIntervalSince1970: 1_800_000_000)
+        let (maker, clock, folder) = try backupMaker(at: start)
+        for week in 100..<105 {
+            clock.now = start.addingTimeInterval(Double(week) * 7 * 86_400)
+            guard case .wrote = await maker.run(store: store) else { return XCTFail("Written with the clock wrong") }
+        }
+        var made: Set<String> = []
+        for week in 0..<5 {
+            clock.now = start.addingTimeInterval(Double(week) * 7 * 86_400)
+            guard case .wrote(let url) = await maker.run(store: store) else { return XCTFail("Week \(week) should write") }
+            made.insert(url.lastPathComponent)
+            XCTAssertTrue(made.isSubset(of: backupFiles(folder)), "Week \(week): it said it was saved, so it has to be there")
+            XCTAssertEqual(backupFiles(folder).count, AutomaticBackups.keep)
+        }
+        XCTAssertEqual(Set(backupFiles(folder)), made, "The wrongly dated ones are the first to go")
+        let (fast, _, _) = try backupMaker(folder: folder, at: clock.now.addingTimeInterval(600))
+        guard case .wrote(let other) = await fast.run(store: store), case .wrote = await maker.run(store: store) else { return XCTFail("Both are written") }
+        XCTAssertTrue(backupFiles(folder).contains(other.lastPathComponent), "Another phone's clock a few minutes ahead isn't a wrong one")
+    }
+
     final class Locked: @unchecked Sendable {
         private let lock = NSLock(); private var stored: Bool
         init(_ value: Bool) { stored = value }

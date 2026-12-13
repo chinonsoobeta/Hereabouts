@@ -155,19 +155,25 @@ struct KitEditor: View {
     @State private var name: String
     @State private var error: String?
     @State private var upgrade = false
+    @State private var resumeSave = false
     init(kit: Kit? = nil) { self.kit = kit; _name = State(initialValue: kit?.name ?? "") }
     var body: some View {
         SheetForm { TextField("Kit name", text: $name).accessibilityIdentifier("kit.name") }
             .groundBackground().navigationTitle(kit == nil ? "New kit" : "Edit kit").navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
-                ToolbarItem(placement: .confirmationAction) { Button("Save") {
-                    if kit == nil && !pro.allows(.kit, count: store.kits.count) { upgrade = true; return }
-                    do { if let kit { try store.editKit(kit, name: name) } else { try store.addKit(name: name) }; dismiss() } catch { self.error = error.plainMessage() }
-                }.disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty).accessibilityIdentifier("kit.save") }
+                ToolbarItem(placement: .confirmationAction) { Button("Save") { save() }
+                    .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty).accessibilityIdentifier("kit.save") }
             }
             .alert("Couldn't save", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) { Button("OK") { error = nil } } message: { Text(error ?? "") }
-            .sheet(isPresented: $upgrade) { NavigationStack { ProView() } }
+            .sheet(isPresented: $upgrade, onDismiss: { if resumeSave { resumeSave = false; save() } }) {
+                NavigationStack { ProView(reason: .kits) { resumeSave = true } }
+            }
+    }
+
+    private func save() {
+        if kit == nil && !pro.allows(.kit, count: store.kits.count) { upgrade = true; return }
+        do { if let kit { try store.editKit(kit, name: name) } else { try store.addKit(name: name) }; dismiss() } catch { self.error = error.plainMessage() }
     }
 }
 
@@ -344,6 +350,7 @@ struct TripEditor: View {
 struct TripDetailView: View {
     @Environment(LocaliserStore.self) private var store
     @Environment(\.dismiss) private var dismiss
+    @Environment(ReminderService.self) private var reminders
     let trip: TripRecord
     @Environment(WindowState.self) private var ui
     @State private var deleting = false
@@ -389,6 +396,12 @@ struct TripDetailView: View {
             // A card of its own. As the only ordinary row under the plain header, it had square top corners.
             if trip.state == .packing {
                 Section { Button("Add something to pack", systemImage: "plus") { ui.packingSheet = .addToTrip(trip.id) } }
+            }
+            // Offered once there's something to remind about, and only to someone who hasn't been asked yet.
+            if reminders.neverAsked, Rituals.eveReminder(for: trip) != nil {
+                Section {
+                    Button("Turn on reminders", systemImage: "bell.badge") { Task { await reminders.enable() } }.accessibilityIdentifier("trip.reminders")
+                } footer: { Text("Hereabouts can remind you the evening before if something isn't packed.").foregroundStyle(Theme.secondary) }
             }
             if sideBySide {
                 Section {

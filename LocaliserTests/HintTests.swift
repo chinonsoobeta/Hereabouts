@@ -10,30 +10,19 @@ final class HintTests: XCTestCase {
     func testEachHintShowsUntilItIsDismissedOrUsed() throws {
         let defaults = try freshDefaults()
         XCTAssertTrue(Hint.allCases.allSatisfy { $0.isShown(in: defaults) }, "Every hint starts out showing")
-        Hint.putAway.dismiss(in: defaults)
-        XCTAssertFalse(Hint.putAway.isShown(in: defaults), "Dismissed, or turned on, it stays gone")
-        XCTAssertTrue(Hint.move.isShown(in: defaults), "Dismissing one leaves the others")
-        XCTAssertTrue(Hint.leaving.isShown(in: defaults))
+        Hint.move.dismiss(in: defaults)
+        XCTAssertFalse(Hint.move.isShown(in: defaults), "Dismissed, or used, it stays gone")
+        XCTAssertTrue(Hint.leaving.isShown(in: defaults), "Dismissing one leaves the others")
         XCTAssertEqual(Set(Hint.allCases.map(\.key)).count, Hint.allCases.count)
-    }
-
-    func testPutAwayIsSuggestedOnceThereAreAFewThingsToPutAway() throws {
-        let defaults = try freshDefaults()
-        XCTAssertFalse(Hint.suggestsPutAway(itemCount: 4, putAwayOn: false, in: defaults), "Not with only a few things")
-        XCTAssertTrue(Hint.suggestsPutAway(itemCount: 5, putAwayOn: false, in: defaults))
-        XCTAssertFalse(Hint.suggestsPutAway(itemCount: 5, putAwayOn: true, in: defaults), "Not while it's already on")
-        Hint.putAway.dismiss(in: defaults)
-        XCTAssertFalse(Hint.suggestsPutAway(itemCount: 50, putAwayOn: false, in: defaults))
     }
 
     func testMovedItOnlyShowsBesideAMoveButton() throws {
         let defaults = try freshDefaults()
-        XCTAssertTrue(Hint.suggestsMove(hasPlace: true, archived: false, putAwayOn: false, in: defaults))
-        XCTAssertFalse(Hint.suggestsMove(hasPlace: false, archived: false, putAwayOn: false, in: defaults), "Without a place the button says Choose a place, not Move")
-        XCTAssertFalse(Hint.suggestsMove(hasPlace: true, archived: true, putAwayOn: false, in: defaults))
-        XCTAssertFalse(Hint.suggestsMove(hasPlace: true, archived: false, putAwayOn: true, in: defaults), "Put-away mode has its own line")
+        XCTAssertTrue(Hint.suggestsMove(hasPlace: true, archived: false, in: defaults))
+        XCTAssertFalse(Hint.suggestsMove(hasPlace: false, archived: false, in: defaults), "Without a place the button says Choose a place, not Move")
+        XCTAssertFalse(Hint.suggestsMove(hasPlace: true, archived: true, in: defaults))
         Hint.move.dismiss(in: defaults)
-        XCTAssertFalse(Hint.suggestsMove(hasPlace: true, archived: false, putAwayOn: false, in: defaults))
+        XCTAssertFalse(Hint.suggestsMove(hasPlace: true, archived: false, in: defaults))
     }
 
     func testNoHintIsABubbleFromTheTopOfTheScreen() throws {

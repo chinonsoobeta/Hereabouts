@@ -4,20 +4,15 @@ import SwiftUI
 /// Never a bubble hanging from the top of the screen, which reads like a notification (owner, 14 November).
 /// Either button puts the card away for good.
 enum Hint: String, CaseIterable {
-    case putAway, move, leaving
+    case move, leaving
 
     var key: String { "hintDismissed." + rawValue }
     func isShown(in defaults: UserDefaults = .standard) -> Bool { !Self.hiddenForTesting && !defaults.bool(forKey: key) }
     func dismiss(in defaults: UserDefaults = .standard) { defaults.set(true, forKey: key) }
 
-    /// Put-away mode is worth a mention once there are a few things to put away, and not while it's on.
-    static func suggestsPutAway(itemCount: Int, putAwayOn: Bool, in defaults: UserDefaults = .standard) -> Bool {
-        itemCount >= 5 && !putAwayOn && putAway.isShown(in: defaults)
-    }
-
-    /// "Tap Move" only makes sense beside a Move button: a thing with a place, not archived, outside put-away mode.
-    static func suggestsMove(hasPlace: Bool, archived: Bool, putAwayOn: Bool, in defaults: UserDefaults = .standard) -> Bool {
-        hasPlace && !archived && !putAwayOn && move.isShown(in: defaults)
+    /// "Tap Move" only makes sense beside a Move button: a thing with a place, not archived.
+    static func suggestsMove(hasPlace: Bool, archived: Bool, in defaults: UserDefaults = .standard) -> Bool {
+        hasPlace && !archived && move.isShown(in: defaults)
     }
 
     /// UI tests of other screens run without hints, so their layouts stay put. `--show-tips` brings them back, fresh.

@@ -18,16 +18,11 @@ struct RecapView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
                 Text(Date.now.formatted(.dateTime.weekday(.wide).day().month(.wide))).font(.wbCaption).foregroundStyle(Theme.pencil)
-                HStack(alignment: .top) {
-                    // The recap covers every home, so with several it's simply "home".
-                    Group {
-                        if !store.hasSeveralHomes, let name = store.currentHome?.name.lowercasedFirstArticle { Text("This week at \(name)") } else { Text("This week at home") }
-                    }.font(.wbDisplay).foregroundStyle(Theme.ink)
-                        .accessibilityAddTraits(.isHeader).fixedSize(horizontal: false, vertical: true)
-                    Spacer(minLength: 8)
-                    if recap.keepingUp > 0 { Stamp(text: String(localized: "\(recap.keepingUp)-week streak"), tone: .purple) }
-                }
-                Text(keepingUpSentence(recap.keepingUp)).font(.wbBody).foregroundStyle(Theme.ink)
+                // The recap covers every home, so with several it's simply "home".
+                Group {
+                    if !store.hasSeveralHomes, let name = store.currentHome?.name.lowercasedFirstArticle { Text("This week at \(name)") } else { Text("This week at home") }
+                }.font(.wbDisplay).foregroundStyle(Theme.ink)
+                    .accessibilityAddTraits(.isHeader).fixedSize(horizontal: false, vertical: true)
                 VStack(spacing: 0) {
                     figure(recap.added.count, recap.added.count == 1 ? String(localized: "new thing written down") : String(localized: "new things written down"), recap.added.isEmpty ? String(localized: "Nothing new this week. That's fine.") : Self.names(recap.added))
                     figure(recap.moved, recap.moved == 1 ? String(localized: "thing moved or put away") : String(localized: "things moved or put away"), nil)
@@ -75,14 +70,6 @@ struct RecapView: View {
 
     private func dueDetail(_ deadline: Deadline) -> String {
         String(localized: "Ask for it back \(deadline.day?.formatted ?? "")")
-    }
-
-    private func keepingUpSentence(_ weeks: Int) -> String {
-        switch weeks {
-        case 0: String(localized: "Write down a thing this week to get started.")
-        case 1: String(localized: "You've written down a thing this week.")
-        default: String(localized: "You've written down things for \(weeks) weeks in a row.")
-        }
     }
 
     private func figure(_ number: Int, _ label: String, _ detail: String?) -> some View {
@@ -218,32 +205,24 @@ struct StocktakeView: View {
     }
 }
 
-/// Find's header notes: keeping up and, once a month, the stocktake.
+/// Find's header notes: the recap once a week and the stocktake once a month.
 struct RitualBanners: View {
     @Environment(LocaliserStore.self) private var store
     @AppStorage(Rituals.stocktakeDoneKey) private var doneMonth = ""
-    @AppStorage(Rituals.recapKey) private var recapOn = true
+    @AppStorage(Rituals.recapKey) private var recapOn = false
     @AppStorage(Rituals.recapReadKey) private var readWeek = ""
     var open: (Ritual) -> Void
 
     var body: some View {
         let _ = store.revision
-        let weeks = Rituals.keepingUpWeeks(activity: Rituals.activity(in: store.items))
-        let stamp: String? = weeks > 0 ? String(localized: "\(weeks)-week streak") : nil
         let recapReady = recapOn && Rituals.seededReadWeek(readWeek) != Rituals.recapWeekKey()
         let stocktake = Rituals.stocktakeDue(store.items, doneMonth: doneMonth)
         VStack(alignment: .leading, spacing: 10) {
             if recapReady {
-                banner(stamp: stamp, text: weeks > 0 ? String(localized: "You're keeping up. Your Sunday recap is ready.") : String(localized: "Your Sunday recap is ready."), action: String(localized: "Read it")) { open(.recap) }
-            } else if let stamp {
-                HStack(spacing: 12) {
-                    Stamp(text: stamp, tone: .purple)
-                    Text("You're keeping up.").font(.wbBody).foregroundStyle(Theme.ink)
-                }
-                .padding(.vertical, 4).accessibilityElement(children: .combine)
+                banner(text: String(localized: "Your Sunday recap is ready."), action: String(localized: "Read it")) { open(.recap) }
             }
             if stocktake {
-                banner(stamp: nil, text: String(localized: "Still there? You haven't checked a few things lately."), action: String(localized: "Start")) { open(.stocktake) }
+                banner(text: String(localized: "Still there? You haven't checked a few things lately."), action: String(localized: "Start")) { open(.stocktake) }
             }
         }
         .onAppear { readWeek = Rituals.seededReadWeek(readWeek) }
@@ -251,10 +230,9 @@ struct RitualBanners: View {
 
     @Environment(\.dynamicTypeSize) private var textSize
 
-    private func banner(stamp: String?, text: String, action: String, perform: @escaping () -> Void) -> some View {
+    private func banner(text: String, action: String, perform: @escaping () -> Void) -> some View {
         let layout = textSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8)) : AnyLayout(HStackLayout(alignment: .center, spacing: 12))
         return layout {
-            if let stamp { Stamp(text: stamp, tone: .purple) }
             Text(text).font(.wbBody).foregroundStyle(Theme.ink).fixedSize(horizontal: false, vertical: true)
             if !textSize.isAccessibilitySize { Spacer(minLength: 0) }
             Button(action, action: perform).font(.wbBody.weight(.bold)).foregroundStyle(Theme.purpleInk).frame(minWidth: 44, minHeight: 44)

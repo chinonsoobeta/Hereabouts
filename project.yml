@@ -16,7 +16,7 @@ settings:
     HEREABOUTS_SUPPORT_EMAIL: support@hereaboutsapp.com
     # Send feedback posts here; a Cloudflare Worker (Server/feedback) emails each note to support (owner, 13 Nov).
     HEREABOUTS_FEEDBACK_URL: https://feedback.hereaboutsapp.com/
-    HEREABOUTS_FREE_THINGS: '15'
+    HEREABOUTS_FREE_THINGS: '25'
     # The App Group shared with the widget. The notebook moves into it on the first launch (NotebookFile).
     HEREABOUTS_APP_GROUP: group.dev.hereabouts.app
 targets:

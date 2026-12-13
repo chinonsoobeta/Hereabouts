@@ -4,18 +4,19 @@ import UserNotifications
 
 enum CreationKind {
     case item, kit, home
-    /// Free-tier allowance. Pro removes every limit; nothing else is gated.
+    /// Free allowance. Hereabouts Unlimited removes all three limits; nothing else is gated, backups included.
     var freeLimit: Int { switch self { case .item: Self.freeThings; case .kit: 1; case .home: 2 } }
 
-    /// 15 in TestFlight and App Store builds. Builds installed straight onto a phone set `HEREABOUTS_FREE_THINGS=200`,
-    /// because they can't buy Pro.
+    /// 25 in TestFlight and App Store builds. Builds installed straight onto a phone set `HEREABOUTS_FREE_THINGS=200`,
+    /// because they can't buy Unlimited.
     static let freeThings: Int = {
         let raw = Bundle.main.object(forInfoDictionaryKey: "HereaboutsFreeThings") as? String ?? ""
-        return Int(raw).flatMap { $0 > 0 ? $0 : nil } ?? 15
+        return Int(raw).flatMap { $0 > 0 ? $0 : nil } ?? 25
     }()
 }
 
-/// The three ways to have Pro. Monthly and yearly share one subscription group; lifetime is a one-off purchase.
+/// The ways to have Hereabouts Unlimited (called Pro until Dec 2026). Lifetime, a one-off purchase, is the only one for
+/// sale. Monthly and yearly are subscriptions from before then: a live one still unlocks, so they stay recognised.
 enum ProPlan: String, CaseIterable, Identifiable, Sendable {
     case yearly, monthly, lifetime
     /// Product IDs start with the bundle ID. Change this one prefix if the bundle ID changes before launch.
@@ -30,7 +31,7 @@ enum ProPlan: String, CaseIterable, Identifiable, Sendable {
     var isSubscription: Bool { self != .lifetime }
 }
 
-/// What the person has right now, as the Pro screen describes it.
+/// What the person has right now, as the Unlimited screen describes it.
 struct ProStanding: Equatable, Sendable {
     var plan: ProPlan
     /// When the current period ends. Nil for lifetime.
@@ -41,19 +42,17 @@ struct ProStanding: Equatable, Sendable {
 }
 
 @MainActor @Observable final class ProAccess {
-    static var productIDs: [String] { ProPlan.allCases.map(\.productID) }
+    /// Only the lifetime purchase is loaded and sold. Its product ID is the one it has always had.
+    static var productIDs: [String] { [ProPlan.lifetime.productID] }
     private(set) var unlocked = false
     private(set) var standing: ProStanding?
-    /// A subscription that has ended, so the Pro screen can say nothing was lost.
+    /// A subscription that has ended, so the Unlimited screen can say nothing was lost.
     private(set) var lapsed = false
-    /// The free trial each subscription plan offers this Apple Account, as "2 weeks". A plan with no
-    /// trial, or one this account has used, is missing. Each plan is asked on its own.
-    private(set) var trials: [ProPlan: String] = [:]
-    /// Whether any plan still offers a trial.
-    var trialEligible: Bool { !trials.isEmpty }
-    func trial(_ plan: ProPlan) -> String? { trials[plan] }
-    private(set) var products: [ProPlan: Product] = [:]
-    /// Whether the App Store has answered at least once. Until then the Pro screen waits rather than saying Pro isn't for sale.
+    /// Their own free trial, when it's about to turn into a paid subscription. Having Unlimited another way doesn't stop that.
+    private(set) var renewingTrial: ProStanding?
+    /// Hereabouts Unlimited, as the App Store sells it here. Its price is always the App Store's own, never written in the app.
+    private(set) var product: Product?
+    /// Whether the App Store has answered at least once. Until then the Unlimited screen waits rather than saying it isn't for sale.
     private(set) var productChecked = false
     private(set) var busy = false
     var message: String?
@@ -62,20 +61,22 @@ struct ProStanding: Equatable, Sendable {
         unlocked || count < kind.freeLimit
     }
 
-    func product(_ plan: ProPlan) -> Product? { products[plan] }
-
     func refresh() async {
-        var best: ProStanding?
+        var best: ProStanding?, trial: ProStanding?, trialUnsure = false
         for await result in Transaction.currentEntitlements {
             guard case .verified(let transaction) = result, transaction.revocationDate == nil,
                   let plan = ProPlan(productID: transaction.productID) else { continue }
             var found = ProStanding(plan: plan, periodEnd: transaction.expirationDate, familyShared: transaction.ownershipType == .familyShared)
             if plan.isSubscription {
+                // A legacy subscription counts while it is subscribed or in its billing grace period, never once it has
+                // expired or been revoked. The entitlement list can lag behind an expiry; the subscription's own status is current.
                 let status = await status(of: transaction)
-                // The entitlement list can lag behind an expiry; the subscription's own status is current.
-                if let state = status?.state, ![.subscribed, .inGracePeriod].contains(state) { continue }
+                guard Self.subscriptionCounts(state: status?.state, expires: transaction.expirationDate) else { continue }
                 found.inTrial = transaction.offer?.type == .introductory
-                if case .verified(let renewal)? = status?.renewalInfo { found.willRenew = renewal.willAutoRenew }
+                if case .verified(let renewal)? = status?.renewalInfo {
+                    found.willRenew = renewal.willAutoRenew
+                    if found.inTrial, found.willRenew, !found.familyShared { trial = found }
+                } else if found.inTrial, !found.familyShared { trialUnsure = true }
             }
             // Lifetime outranks any subscription; otherwise keep the one that runs longest.
             if best?.plan != .lifetime, plan == .lifetime || (found.periodEnd ?? .distantFuture) > (best?.periodEnd ?? .distantPast) { best = found }
@@ -84,18 +85,17 @@ struct ProStanding: Equatable, Sendable {
         unlocked = best != nil
         NotebookFile.sharedDefaults()?.set(unlocked, forKey: NotebookFile.proUnlockedKey)
         if best == nil { lapsed = await hadSubscription() } else { lapsed = false }
-        await checkTrials()
-        TrialReminder.update(best)
+        // Someone still in a free trial from before the change is reminded before it turns into a paid subscription. When the
+        // App Store can't say whether it renews, what was last known stands: no new warning, and an earlier one isn't dropped.
+        guard !trialUnsure else { return }
+        renewingTrial = trial
+        TrialReminder.update(trial)
     }
 
-    private func checkTrials() async {
-        var found: [ProPlan: String] = [:]
-        for plan in ProPlan.allCases where plan.isSubscription {
-            guard let subscription = products[plan]?.subscription, let offer = subscription.introductoryOffer,
-                  offer.paymentMode == .freeTrial, await subscription.isEligibleForIntroOffer else { continue }
-            found[plan] = ProPricing.trialLength(value: offer.period.value * max(offer.periodCount, 1), unit: offer.period.unit)
-        }
-        trials = found
+    /// Subscribed or in its billing grace period. When the App Store can't say which, only a period that hasn't ended counts.
+    static func subscriptionCounts(state: Product.SubscriptionInfo.RenewalState?, expires: Date?, now: Date = .now) -> Bool {
+        if let state { return [.subscribed, .inGracePeriod].contains(state) }
+        return expires.map { $0 > now } ?? false
     }
 
     private func status(of transaction: Transaction) async -> Product.SubscriptionInfo.Status? {
@@ -127,27 +127,23 @@ struct ProStanding: Equatable, Sendable {
     func loadProduct() async {
         defer { productChecked = true }
         do {
-            let loaded = try await Product.products(for: Self.productIDs)
-            products = Dictionary(loaded.compactMap { product in ProPlan(productID: product.id).map { ($0, product) } }, uniquingKeysWith: { first, _ in first })
-            await checkTrials()
-        } catch {} // Missing or unreachable products: the Pro screen says so itself.
+            product = try await Product.products(for: Self.productIDs).first { $0.id == ProPlan.lifetime.productID }
+        } catch {} // Missing or unreachable: the Unlimited screen says so itself.
     }
 
-    func purchase(_ plan: ProPlan = .yearly) async {
-        guard !busy, let product = products[plan] else { return }
+    func purchase() async {
+        guard !busy, let product else { return }
         busy = true; message = nil
         defer { busy = false }
         do {
             switch try await product.purchase() {
             case .success(let result):
-                guard case .verified(let transaction) = result else { message = String(localized: "The App Store couldn't confirm that purchase. Try Restore purchases."); return }
+                guard case .verified(let transaction) = result else { message = String(localized: "The App Store couldn't confirm that purchase. Try Restore purchase."); return }
                 await refresh(); await transaction.finish()
-                if !unlocked { message = String(localized: "The App Store hasn't confirmed Pro yet. Try Restore purchases in a moment.") }
-                else if standing?.inTrial == true, let end = standing?.periodEnd { message = String(localized: "Your free trial has started. It ends on \(end.formatted(.dateTime.day().month(.wide))).") }
-                else { message = String(localized: "You have Hereabouts Pro.") }
+                message = unlocked ? String(localized: "You have Hereabouts Unlimited.") : String(localized: "The App Store hasn't confirmed your purchase yet. Try Restore purchase in a moment.")
             case .userCancelled: message = String(localized: "Purchase canceled. You weren't charged.")
-            case .pending: message = String(localized: "Waiting for approval. You can still use your free plan.")
-            @unknown default: message = String(localized: "Couldn't confirm what happened. Try Restore purchases.")
+            case .pending: message = String(localized: "Waiting for approval. You can keep using the free notebook.")
+            @unknown default: message = String(localized: "Couldn't confirm what happened. Try Restore purchase.")
             }
         } catch { message = error.plainMessage(or: .purchaseNotFinished) }
     }
@@ -156,19 +152,27 @@ struct ProStanding: Equatable, Sendable {
         guard !busy else { return }
         busy = true; message = nil
         defer { busy = false }
-        do { try await AppStore.sync(); await refresh(); message = unlocked ? String(localized: "Hereabouts Pro restored.") : String(localized: "No Pro purchase was found for this Apple Account.") }
+        do { try await AppStore.sync(); await refresh(); message = unlocked ? String(localized: "Hereabouts Unlimited restored.") : String(localized: "No Hereabouts Unlimited purchase was found for this Apple Account.") }
         catch StoreKitError.userCancelled {} // Closing the Apple Account prompt isn't a failure, so there is nothing to say.
         catch { message = error.plainMessage(or: .storeNotReached) }
     }
 
-    /// Someone with lifetime who still has a subscription renewing is paying twice.
+    /// Someone who paid once and still has a legacy subscription renewing is paying twice.
     var subscribedAlongsideLifetime: Bool { standing?.plan == .lifetime && renewingSubscription }
     private(set) var renewingSubscription = false
 
+    /// Looks the subscription up through the person's own transactions, not the products, because subscriptions are
+    /// no longer for sale and the App Store may stop returning them. A family member's subscription isn't theirs to cancel.
     func checkRenewingSubscription() async {
+        var groups: Set<String> = []
+        for await result in Transaction.all {
+            if case .verified(let transaction) = result, ProPlan(productID: transaction.productID)?.isSubscription == true,
+               let group = transaction.subscriptionGroupID { groups.insert(group) }
+        }
         var renewing = false
-        for plan in [ProPlan.monthly, .yearly] {
-            for status in (try? await products[plan]?.subscription?.status) ?? [] {
+        for group in groups {
+            for status in (try? await Product.SubscriptionInfo.status(for: group)) ?? [] {
+                guard case .verified(let transaction) = status.transaction, transaction.ownershipType == .purchased else { continue }
                 if case .verified(let renewal) = status.renewalInfo, renewal.willAutoRenew, [.subscribed, .inGracePeriod, .inBillingRetryPeriod].contains(status.state) { renewing = true }
             }
         }
@@ -176,7 +180,8 @@ struct ProStanding: Equatable, Sendable {
     }
 }
 
-/// A local reminder two days before a free trial turns into a paid plan. Only sent when reminders are allowed.
+/// A local reminder two days before a free trial turns into a paid plan. Only sent when reminders are allowed. Trials
+/// are no longer offered; this is for anyone who started one before Unlimited became a single purchase.
 enum TrialReminder {
     static let id = "hereabouts.trial-ending"
 
@@ -186,13 +191,13 @@ enum TrialReminder {
         return morning > now ? morning : nil
     }
 
-    static func update(_ standing: ProStanding?) {
+    static func update(_ trial: ProStanding?) {
         let center = UNUserNotificationCenter.current()
         center.removePendingNotificationRequests(withIdentifiers: [id])
-        guard let standing, standing.inTrial, standing.willRenew, let end = standing.periodEnd, let fire = fireDate(trialEnd: end) else { return }
+        guard let trial, let end = trial.periodEnd, let fire = fireDate(trialEnd: end) else { return }
         let content = UNMutableNotificationContent()
         content.title = String(localized: "Your free trial ends \(end.formatted(.dateTime.weekday(.wide)))")
-        content.body = String(localized: "Your \(standing.plan.name.lowercased()) plan starts then. Cancel in Settings before then if you do not want to pay.")
+        content.body = String(localized: "Your \(trial.plan.name.lowercased()) plan starts then. Cancel in Settings before then if you do not want to pay.")
         let parts = Calendar.current.dateComponents([.year, .month, .day, .hour, .minute], from: fire)
         center.add(UNNotificationRequest(identifier: id, content: content, trigger: UNCalendarNotificationTrigger(dateMatching: parts, repeats: false)))
     }

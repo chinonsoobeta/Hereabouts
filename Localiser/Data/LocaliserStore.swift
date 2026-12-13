@@ -5,7 +5,7 @@ import WidgetKit
 enum LocaliserError: LocalizedError, Equatable {
     case nameRequired, placeCycle, occupiedPlace, schemaUnavailable, dateNotConfirmed, invalidReminder
     case invalidPackingEntry, invalidTripDates, packingConflict(String), incompleteDeparture, unresolvedHome
-    case invalidBackup(String), libraryNotEmpty, tooLong(String, Int), homeNotEmpty, lastHome, wrongHome
+    case invalidBackup(String), libraryNotEmpty, tooLong(String, Int), homeNotEmpty, lastHome, wrongHome, selectionChanged, alreadyThere, packedMeanwhile(String, String)
     var errorDescription: String? {
         switch self {
         case .nameRequired: String(localized: "Enter a name.")
@@ -24,6 +24,9 @@ enum LocaliserError: LocalizedError, Equatable {
         case .homeNotEmpty: String(localized: "Move or delete what's in this home first.")
         case .lastHome: String(localized: "The notebook needs at least one home.")
         case .wrongHome: String(localized: "That place is in a different home.")
+        case .alreadyThere: String(localized: "Everything you picked is already there.")
+        case .packedMeanwhile(let thing, let trip): String(localized: "\(thing) is packed for \(trip), so nothing was moved. Unpack it, or leave it out.")
+        case .selectionChanged: String(localized: "Something you picked has changed. Check your list and try again.")
         case .libraryNotEmpty: String(localized: "This notebook already has things in it. Choose Erase and restore to replace them, or back them up first.")
         }
     }
@@ -55,8 +58,8 @@ final class LocaliserStore {
     var revision = 0
     /// True while the last attempt to bring the notebook up to date failed (see `catchUp`).
     var isStale = false
-    /// Name of the most recent permanent deletion that can still be undone.
-    var undoableDeletion: String?
+    /// The last permanent deletion or move of several things, while it can still be undone.
+    var undoable: Undoable?
     /// Item to show on the Find tab, set by Spotlight, Siri or a widget.
     var openedItem: UUID?
     /// A lent thing whose ask-back note to open in Messages, from a reminder's "Text them".
@@ -66,6 +69,7 @@ final class LocaliserStore {
     /// A place opened from a box label.
     var openedPlace: UUID?
     var context: NSManagedObjectContext { container.viewContext }
+    @ObservationIgnored private var savingTogether = false
     /// Items that count toward the free tier. Archived items never do.
     var activeItemCount: Int { items.lazy.filter { !$0.archived }.count }
 
@@ -127,11 +131,41 @@ final class LocaliserStore {
     }
 
     func refresh() throws {
+        index(try fetch())
+        if isStale { isStale = false }
+        passOn()
+    }
+
+    /// What search looks through. A place's path is worked out here where it isn't passed in.
+    private func index(_ paths: [NSManagedObjectID: String] = [:]) {
+        let last = Dictionary(searchIndex.map { ($0.item.objectID, $0) }, uniquingKeysWith: { first, _ in first })
+        searchIndex = items.map { ItemSearch.Entry($0, place: $0.place.flatMap { paths[$0.objectID] }, homeName: hasSeveralHomes ? $0.home?.name ?? "" : "", last: last[$0.objectID]) }
+    }
+
+    /// Every save, restore, outside change and home switch ends here. The screens, Spotlight and reminders follow `revision`.
+    private func passOn() {
+        revision += 1
+        if isUserLibrary { ShortcutParameters.schedule() }
+    }
+
+    /// Saved, but not read back. What's in memory already has the change, so what's gone is dropped, search goes by the rest,
+    /// and the change is still passed on: a thing just made private or deleted leaves Spotlight, Siri and reminders all the same.
+    private func keepWhatsInMemory() {
+        isStale = true
+        func gone(_ object: NSManagedObject) -> Bool { object.managedObjectContext == nil }
+        items.removeAll(where: gone); places.removeAll(where: gone); deadlines.removeAll(where: gone); homes.removeAll(where: gone)
+        kits.removeAll(where: gone); trips.removeAll(where: gone); tripEntries.removeAll(where: gone)
+        index()
+        passOn()
+    }
+
+    /// Reads the notebook back, and returns each place's path, worked out once: sorting and searching both need them all.
+    @discardableResult private func fetch() throws -> [NSManagedObjectID: String] {
         let itemRequest = NSFetchRequest<Belonging>(entityName: "Belonging")
         itemRequest.sortDescriptors = [NSSortDescriptor(key: "createdAt", ascending: false)]
         items = try context.fetch(itemRequest)
-        searchIndex = items.map(ItemSearch.Entry.init)
-        places = try context.fetch(NSFetchRequest<Place>(entityName: "Place")).sorted { $0.path.localizedStandardCompare($1.path) == .orderedAscending }
+        let found = try context.fetch(NSFetchRequest<Place>(entityName: "Place")).map { (place: $0, path: $0.path) }
+        places = found.sorted { $0.path.localizedStandardCompare($1.path) == .orderedAscending }.map(\.place)
         // Return, warranty and expiry dates from before 1.0 stay in the notebook and in backups, untouched, but
         // nothing in the app shows or reminds about them.
         deadlines = try context.fetch(NSFetchRequest<Deadline>(entityName: "Deadline")).filter { $0.kind == .askBack }.sorted { $0.dayString < $1.dayString }
@@ -139,9 +173,7 @@ final class LocaliserStore {
         trips = try context.fetch(NSFetchRequest<TripRecord>(entityName: "TripRecord")).sorted { $0.startDay > $1.startDay }
         tripEntries = try context.fetch(NSFetchRequest<TripEntry>(entityName: "TripEntry"))
         homes = try context.fetch(NSFetchRequest<HomeRecord>(entityName: "Home")).sorted { ($0.createdAt ?? .distantPast) < ($1.createdAt ?? .distantPast) }
-        revision += 1
-        // Every save, restore, outside change and home switch ends here, so Siri's thing names are refreshed from one place.
-        if isUserLibrary { ShortcutParameters.schedule() }
+        return Dictionary(found.map { ($0.place.objectID, $0.path) }, uniquingKeysWith: { first, _ in first })
     }
 
     /// The one place the widgets are told the notebook changed. The lent-out widget reads the notebook itself.
@@ -152,12 +184,40 @@ final class LocaliserStore {
     func save(keepingUndo: Bool = false) throws {
         // Any other change closes the undo window, so Undo can only ever reverse the deletion.
         if !keepingUndo { forgetUndo() }
-        do { try context.save(); try refresh(); reloadWidgets() }
-        catch { context.rollback(); try? refresh(); throw error }
+        // Inside `together` the changes are only read back, for the next one to build on. They're saved, searchable and shown once, at the end.
+        if savingTogether { try fetch(); return }
+        do { try context.save() } catch { context.rollback(); try? refresh(); throw error }
+        // It's saved now, so failing to read it back isn't failing to save: saying so would have someone write it down twice.
+        // Settings says the notebook couldn't be refreshed, and it's read again the next time the app opens.
+        do { try refresh() } catch { keepWhatsInMemory() }
+        reloadWidgets()
+    }
+
+    /// Makes several changes as one: all of them are saved, or, if any fails, none. New places and the thing that goes in
+    /// them, or several things at once, never end up half saved.
+    @discardableResult
+    func together<T>(_ changes: () throws -> T) throws -> T {
+        if savingTogether { return try changes() }
+        savingTogether = true
+        let result: T
+        do { result = try changes() } catch {
+            savingTogether = false
+            context.rollback(); try? refresh(); throw error
+        }
+        savingTogether = false
+        try save()
+        return result
     }
 
     @discardableResult
     func addItem(name: String, place: Place? = nil, notes: String = "", aliases: String = "", photo: Data? = nil, isPrivate: Bool = false) throws -> Belonging {
+        let item = try insertItem(named: name, place: place, notes: notes, aliases: aliases, photo: photo, isPrivate: isPrivate)
+        try save()
+        return item
+    }
+
+    /// A new thing that isn't saved yet.
+    func insertItem(named name: String, place: Place?, notes: String = "", aliases: String = "", photo: Data? = nil, isPrivate: Bool = false) throws -> Belonging {
         // Validate everything before inserting, so a rejected item never lingers half-made in the context.
         let clean = try requiredName(name)
         let cleanNotes = try limited(notes, TextLimit.notes, field: String(localized: "Notes")), cleanAliases = try limited(aliases, TextLimit.aliases, field: String(localized: "Other names"))
@@ -165,7 +225,6 @@ final class LocaliserStore {
         item.id = UUID(); item.name = clean; item.notes = cleanNotes; item.aliases = cleanAliases
         item.createdAt = .now; item.confirmedAt = .now; item.archived = false; item.place = place; item.photo = photo; item.isPrivate = isPrivate
         item.home = place?.home ?? currentHome
-        try save()
         return item
     }
 
@@ -182,21 +241,6 @@ final class LocaliserStore {
         recordMove(item, to: place)
         item.confirmedAt = .now
         try save()
-    }
-
-    /// Things dropped on a place in the sidebar. Each goes through `move`, as the Move sheet's choice does, so the history, the
-    /// "usually in" place, Spotlight and the widget are updated the same way. A thing already in the place, one that has gone,
-    /// and one that belongs to another home stay where they are. Returns how many moved.
-    @discardableResult
-    func moveDropped(_ ids: [UUID], to place: Place) throws -> Int {
-        var moved = 0
-        for id in ids {
-            guard let item = items.first(where: { $0.id == id }), !item.isDeleted, item.place?.id != place.id else { continue }
-            if let home = item.home, let target = place.home, home.id != target.id { continue }
-            try move(item, to: place)
-            moved += 1
-        }
-        return moved
     }
 
     /// "Still there": the thing is where the notebook says.
@@ -218,11 +262,16 @@ final class LocaliserStore {
 
     @discardableResult
     func addPlace(name: String, parent: Place? = nil, home: HomeRecord? = nil) throws -> Place {
-        let clean = try requiredName(name)
-        let place = NSEntityDescription.insertNewObject(forEntityName: "Place", into: context) as! Place
-        place.id = UUID(); place.name = clean; place.parent = parent
-        place.home = parent?.home ?? home ?? currentHome
+        let place = insertPlace(named: try requiredName(name), in: parent, home: home)
         try save()
+        return place
+    }
+
+    /// A new place that isn't saved yet. Its name has been checked.
+    func insertPlace(named name: String, in parent: Place?, home: HomeRecord?) -> Place {
+        let place = NSEntityDescription.insertNewObject(forEntityName: "Place", into: context) as! Place
+        place.id = UUID(); place.name = name; place.parent = parent
+        place.home = parent?.home ?? home ?? currentHome
         return place
     }
 
@@ -252,39 +301,46 @@ final class LocaliserStore {
 
     func setArchived(_ item: Belonging, _ archived: Bool) throws { item.archived = archived; try save() }
 
-    /// Permanently deletes an item. Call `undoLastDeletion()` shortly afterwards to bring it back.
+    /// Permanently deletes an item. Call `undoLastChange()` shortly afterwards to bring it back.
     func deleteItem(_ item: Belonging) throws {
+        try undoably(.deleted(item.name)) {
+            for entry in item.kitEntries { entry.name = item.name; entry.unlinked = true }
+            for entry in item.tripEntries { entry.name = item.name; entry.unlinked = true }
+            for movement in item.movements { context.delete(movement) }
+            for deadline in item.deadlines { context.delete(deadline) }
+            for scan in item.scans { context.delete(scan) }
+            context.delete(item)
+        }
+    }
+
+    /// Makes one change that `undoLastChange()` can take back whole, until anything else is changed.
+    func undoably(_ kind: Undoable.Kind, _ change: () -> Void) throws {
         let undo = UndoManager()
         forgetUndo()
         context.processPendingChanges()
         context.undoManager = undo
         undo.beginUndoGrouping()
-        let name = item.name
-        for entry in item.kitEntries { entry.name = item.name; entry.unlinked = true }
-        for entry in item.tripEntries { entry.name = item.name; entry.unlinked = true }
-        for movement in item.movements { context.delete(movement) }
-        for deadline in item.deadlines { context.delete(deadline) }
-        for scan in item.scans { context.delete(scan) }
-        context.delete(item)
+        change()
         context.processPendingChanges()
         undo.endUndoGrouping()
-        do { try save(keepingUndo: true) } catch { context.undoManager = nil; undoableDeletion = nil; throw error }
-        undoableDeletion = name
+        do { try save(keepingUndo: true) } catch { context.undoManager = nil; undoable = nil; throw error }
+        undoable = Undoable(kind: kind)
     }
 
-    /// Restores the item removed by the last `deleteItem`, with its dates and history.
-    func undoLastDeletion() throws {
-        guard let undo = context.undoManager, undo.canUndo else { undoableDeletion = nil; return }
+    /// Puts the notebook back as it was before the last `undoably`: a deleted thing with its dates and history, or moved
+    /// things where they were, with nothing added to where they've been.
+    func undoLastChange() throws {
+        guard let undo = context.undoManager, undo.canUndo else { undoable = nil; return }
         undo.undo()
         context.undoManager = nil
-        undoableDeletion = nil
+        undoable = nil
         try save(keepingUndo: true)
     }
 
     /// Ends the undo window, so later edits are not tracked.
     func forgetUndo() {
         context.undoManager = nil
-        undoableDeletion = nil
+        undoable = nil
     }
 
     @discardableResult

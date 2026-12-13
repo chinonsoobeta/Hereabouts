@@ -21,26 +21,6 @@ final class RitualsTests: XCTestCase {
         XCTAssertEqual(Rituals.weekStart(of: date(2026, 10, 4, 0), calendar: calendar), date(2026, 10, 4, 0))
     }
 
-    func testKeepingUpCountsConsecutiveWeeksAndAQuietMondayDoesNotReset() {
-        let activity = [date(2026, 9, 15), date(2026, 9, 22), date(2026, 9, 30), date(2026, 10, 9)]
-        // Saturday 10 October: four weeks running, this one included.
-        XCTAssertEqual(Rituals.keepingUpWeeks(activity: activity, now: date(2026, 10, 10), calendar: calendar), 4)
-        // Monday 12 October, nothing yet this week: still four, not zero.
-        XCTAssertEqual(Rituals.keepingUpWeeks(activity: activity, now: date(2026, 10, 12), calendar: calendar), 4)
-        // A whole empty week breaks the run.
-        XCTAssertEqual(Rituals.keepingUpWeeks(activity: activity, now: date(2026, 10, 19), calendar: calendar), 0)
-        // Future-dated activity never counts.
-        XCTAssertEqual(Rituals.keepingUpWeeks(activity: [date(2026, 12, 1)], now: date(2026, 10, 10), calendar: calendar), 0)
-    }
-
-    func testKeepingUpSurvivesTheClocksChanging() {
-        // UK clocks go back on Sunday 25 October 2026 and forward on Sunday 28 March 2027.
-        let autumn = [date(2026, 10, 18), date(2026, 10, 25, 1), date(2026, 11, 1)]
-        XCTAssertEqual(Rituals.keepingUpWeeks(activity: autumn, now: date(2026, 11, 2), calendar: calendar), 3)
-        let spring = [date(2027, 3, 21), date(2027, 3, 28, 3), date(2027, 4, 4)]
-        XCTAssertEqual(Rituals.keepingUpWeeks(activity: spring, now: date(2027, 4, 5), calendar: calendar), 3)
-    }
-
     func testStocktakeAsksAboutAtMostFiveStaleThingsOldestFirst() throws {
         let store = try LocaliserStore(inMemory: true)
         let now = date(2026, 10, 10)
@@ -68,6 +48,11 @@ final class RitualsTests: XCTestCase {
         let now = date(2026, 10, 10)
         let item = try store.addItem(name: "Drill", place: nil)
         try store.confirm(item, on: date(2026, 1, 1))
+        let chosen = UserDefaults.standard.object(forKey: Rituals.stocktakeKey)
+        defer { UserDefaults.standard.set(chosen, forKey: Rituals.stocktakeKey) }
+        UserDefaults.standard.set(false, forKey: Rituals.stocktakeKey)
+        XCTAssertFalse(Rituals.stocktakeDue(store.items, doneMonth: nil, now: now, calendar: calendar), "Never asked when it's off")
+        UserDefaults.standard.set(true, forKey: Rituals.stocktakeKey)
         XCTAssertTrue(Rituals.stocktakeDue(store.items, doneMonth: nil, now: now, calendar: calendar))
         XCTAssertFalse(Rituals.stocktakeDue(store.items, doneMonth: Rituals.monthKey(now, calendar: calendar), now: now, calendar: calendar))
         XCTAssertTrue(Rituals.stocktakeDue(store.items, doneMonth: "2026-09", now: now, calendar: calendar))
@@ -75,10 +60,60 @@ final class RitualsTests: XCTestCase {
         XCTAssertFalse(Rituals.stocktakeDue(store.items, doneMonth: nil, now: now, calendar: calendar))
     }
 
+    /// Off for a new install, still on for a notebook that already had them, and a choice once made is never changed.
+    func testTheRecapAndMonthlyCheckStartOffAndKeepAChoice() throws {
+        let name = "RitualsTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        func choices() -> [Bool] { [defaults.bool(forKey: Rituals.recapKey), defaults.bool(forKey: Rituals.stocktakeKey)] }
+
+        Rituals.settleChoices(alreadyInUse: false, in: defaults)
+        XCTAssertEqual(choices(), [false, false], "A new install")
+        Rituals.settleChoices(alreadyInUse: true, in: defaults)
+        XCTAssertEqual(choices(), [false, false], "The same install once it's in use")
+
+        defaults.removePersistentDomain(forName: name)
+        Rituals.settleChoices(alreadyInUse: true, in: defaults)
+        XCTAssertEqual(choices(), [true, true], "A notebook from before, which had both without choosing")
+
+        defaults.removePersistentDomain(forName: name)
+        defaults.set(false, forKey: Rituals.recapKey)
+        Rituals.settleChoices(alreadyInUse: true, in: defaults)
+        XCTAssertEqual(choices(), [false, true], "A recap turned off before stays off; the check is settled on its own")
+    }
+
+    func testRecapLandsOnTheNextSundayEvening() {
+        XCTAssertEqual(Rituals.nextRecapDate(after: date(2026, 10, 7), calendar: calendar), date(2026, 10, 11, 18))
+        XCTAssertEqual(Rituals.nextRecapDate(after: date(2026, 10, 11, 17), calendar: calendar), date(2026, 10, 11, 18))
+        XCTAssertEqual(Rituals.nextRecapDate(after: date(2026, 10, 11, 18), calendar: calendar), date(2026, 10, 18, 18))
+    }
+
+    func testAWeekWithNothingInItIsQuiet() throws {
+        let store = try LocaliserStore(inMemory: true)
+        let now = Date.now
+        func quiet() -> Bool { Rituals.recap(items: store.items, deadlines: store.deadlines, now: now, calendar: calendar).isQuiet }
+        XCTAssertTrue(quiet(), "An empty notebook")
+        let item = try store.addItem(name: "Lamp", place: nil)
+        XCTAssertFalse(quiet(), "Something new")
+        item.createdAt = calendar.date(byAdding: .day, value: -20, to: now)!
+        try store.confirm(item, on: item.createdAt)
+        XCTAssertTrue(quiet(), "Nothing since")
+        item.lentTo = "Sam"
+        _ = try store.setDeadline(item: item, kind: .askBack, day: CalendarDay(now, calendar: calendar).adding(days: 2, calendar: calendar)!, source: "", leadDays: 0, hour: 9, enabled: true, confirmed: true)
+        XCTAssertFalse(quiet(), "Something to ask for")
+        try store.deleteDeadline(try XCTUnwrap(store.deadlines.first))
+        item.lentTo = ""
+        try store.confirm(item, on: calendar.date(byAdding: .month, value: -5, to: now)!)
+        XCTAssertFalse(quiet(), "Something to check")
+    }
+
     func testStocktakeNudgeLandsOnTheFirstSaturday() {
         XCTAssertEqual(Rituals.nextStocktakeDate(after: date(2026, 10, 1), calendar: calendar), date(2026, 10, 3, 10))
         XCTAssertEqual(Rituals.nextStocktakeDate(after: date(2026, 10, 10), calendar: calendar), date(2026, 11, 7, 10))
         XCTAssertEqual(Rituals.nextStocktakeDate(after: date(2026, 12, 20), calendar: calendar), date(2027, 1, 2, 10))
+        // Done before the first Saturday came, with more than five things to check: the next question waits for next month.
+        XCTAssertEqual(Rituals.nextStocktakeDate(after: date(2026, 10, 1), doneMonth: "2026-10", calendar: calendar), date(2026, 11, 7, 10))
+        XCTAssertEqual(Rituals.nextStocktakeDate(after: date(2026, 10, 1), doneMonth: "2026-09", calendar: calendar), date(2026, 10, 3, 10))
     }
 
     func testMovingAndConfirmingRecordWhenAThingWasLastSeen() throws {
@@ -111,13 +146,20 @@ final class RitualsTests: XCTestCase {
         _ = try store.setDeadline(item: new, kind: .askBack, day: today.adding(days: 3, calendar: calendar)!, source: "", leadDays: 0, hour: 9, enabled: true, confirmed: true)
         _ = try store.setDeadline(item: old, kind: .askBack, day: today.adding(days: 40, calendar: calendar)!, source: "", leadDays: 0, hour: 9, enabled: true, confirmed: true)
 
-        let recap = Rituals.recap(items: store.items, deadlines: store.deadlines, now: now, calendar: calendar)
+        let chosen = UserDefaults.standard.object(forKey: Rituals.stocktakeKey)
+        defer { UserDefaults.standard.set(chosen, forKey: Rituals.stocktakeKey) }
+        UserDefaults.standard.set(true, forKey: Rituals.stocktakeKey)
+        func recap(doneMonth: String? = nil) -> Rituals.Recap { Rituals.recap(items: store.items, deadlines: store.deadlines, doneMonth: doneMonth, now: now, calendar: calendar) }
+        XCTAssertEqual(recap(doneMonth: Rituals.monthKey(now, calendar: calendar)).stocktakeCount, 0, "This month's check is done")
+        UserDefaults.standard.set(false, forKey: Rituals.stocktakeKey)
+        XCTAssertEqual(recap().stocktakeCount, 0, "Never offered when it's off"); XCTAssertEqual(recap().drifting.map(\.name), ["Tent"], "What hasn't been checked is still listed")
+        UserDefaults.standard.set(true, forKey: Rituals.stocktakeKey)
+        let recap = recap()
         XCTAssertEqual(recap.added, ["New lamp"])
         XCTAssertEqual(recap.confirmed, 1)
         XCTAssertEqual(recap.due.map { $0.item?.name }, ["New lamp"])
         XCTAssertEqual(recap.drifting.map(\.name), ["Tent"])
         XCTAssertEqual(recap.stocktakeCount, 1)
-        XCTAssertGreaterThanOrEqual(recap.keepingUp, 1)
     }
 
     func testTripEveReminderOnlyForUnpackedTripsStillAhead() throws {
@@ -131,6 +173,10 @@ final class RitualsTests: XCTestCase {
         if let entry = packed.entries.first { try store.pack(entry, count: entry.requiredCount) }
         _ = try store.addTrip(TripDetails(name: "Today", start: today, end: today.adding(days: 2)!), kit: kit)
         XCTAssertEqual(Rituals.tripsNeedingEveReminder(store.trips).map(\.id), [ahead.id])
+        // The trip page offers reminders by the same rule: the evening before, while that's still to come.
+        let eve = try XCTUnwrap(today.adding(days: 4)?.date(hour: Rituals.eveHour))
+        XCTAssertEqual(Rituals.eveReminder(for: ahead), eve); XCTAssertNil(Rituals.eveReminder(for: packed))
+        XCTAssertNil(Rituals.eveReminder(for: ahead, now: eve), "Too late for this one")
     }
 
     func testTripEveRemindersGoToTheNearestTrips() throws {

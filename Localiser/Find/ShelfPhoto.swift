@@ -21,17 +21,22 @@ enum ShelfReading {
         return nil
     }
 
-    /// Trimmed, without repeats or blanks, at most twelve, in the order given.
+    /// The names read from a photo: trimmed, without repeats or blanks, at most twelve, in the order given.
     static func clean(_ names: [String]) -> [String] {
         var seen = Set<String>()
         var kept: [String] = []
         for raw in names {
-            let name = capitalized(String(raw.components(separatedBy: .newlines).joined(separator: " ").trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters)).prefix(TextLimit.name)))
+            let name = tidied(raw)
             guard !name.isEmpty, seen.insert(name.lowercased()).inserted else { continue }
             kept.append(name)
             if kept.count == maximumNames { break }
         }
         return kept
+    }
+
+    /// One name on one line, without stray punctuation around it.
+    static func tidied(_ raw: String) -> String {
+        capitalized(String(raw.components(separatedBy: .newlines).joined(separator: " ").trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters)).prefix(TextLimit.name)))
     }
 
     /// "laptop" becomes "Laptop", as someone would write it. A first word with its own capitals ("iPad", "USB") stays as it is.
@@ -42,7 +47,7 @@ enum ShelfReading {
         return first.uppercased() + name.dropFirst()
     }
 
-    /// How many of `wanted` fit: all with Pro, otherwise what's left on the free plan.
+    /// How many of `wanted` fit: all with Unlimited, otherwise what's left on the free plan.
     static func fitting(_ wanted: Int, unlocked: Bool, activeItems: Int, freeLimit: Int = CreationKind.item.freeLimit) -> Int {
         unlocked ? wanted : max(0, min(wanted, freeLimit - activeItems))
     }
@@ -74,9 +79,7 @@ struct OnDeviceShelfReader: ShelfReader {
     }
 
     func names(in photo: Data) async throws -> [String] {
-        guard let source = CGImageSourceCreateWithData(photo as CFData, nil),
-              let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceCreateThumbnailWithTransform: true, kCGImageSourceThumbnailMaxPixelSize: 1024] as CFDictionary)
-        else { throw PhotoError.unreadable }
+        guard let image = PhotoResize.thumbnail(photo, pixels: 1024) else { throw PhotoError.unreadable }
         let session = LanguageModelSession(instructions: "You help someone keep a list of their belongings. Name each separate thing you can see, as they would write it in a notebook.")
         let response = try await session.respond(generating: ShelfNames.self) {
             "What things are in this photo?"
@@ -87,9 +90,14 @@ struct OnDeviceShelfReader: ShelfReader {
 }
 
 @MainActor extension LocaliserStore {
-    /// Writes down several things in one place. Stops at the first failure; what was saved stays.
+    /// What's wrong with a name, in the words saving it would use. Nil when it can be saved.
+    func problem(withName name: String) -> String? {
+        do { _ = try requiredName(name); return nil } catch { return error.plainMessage() }
+    }
+
+    /// Writes down several things in one place: all of them, or none if one can't be saved, so trying again never repeats any.
     @discardableResult func addItems(named names: [String], place: Place?, isPrivate: Bool = false) throws -> [Belonging] {
-        try names.map { try addItem(name: $0, place: place, isPrivate: isPrivate) }
+        try together { try names.map { try insertItem(named: $0, place: place, isPrivate: isPrivate) } }
     }
 }
 
@@ -101,6 +109,9 @@ struct ShelfNamesView: View {
     let photo: Data
     let reader: any ShelfReader
     @Binding var placeID: UUID?
+    @State private var recents = Kept<Int, [Place]>()
+    /// A place said aloud and accepted on the screen before, made when these are saved.
+    var spokenPlace: SpokenPlace? = nil
     var isPrivate = false
     var onSaved: () -> Void
     @State private var rows: [Row] = []
@@ -108,10 +119,13 @@ struct ShelfNamesView: View {
     @State private var failed = false
     @State private var error: String?
     @State private var upgrade = false
+    @State private var resumeSave = false
+    @FocusState private var naming: Row.ID?
 
     struct Row: Identifiable { let id = UUID(); var name: String; var on = true }
 
-    private var chosen: [String] { ShelfReading.clean(rows.filter(\.on).map(\.name)) }
+    /// Every ticked row, as it's written, on one line. Two with the same name are two things: the person sees both and ticked both.
+    private var chosen: [String] { rows.filter(\.on).map { $0.name.components(separatedBy: .newlines).joined(separator: " ") } }
     private var fits: Int { ShelfReading.fitting(chosen.count, unlocked: pro.unlocked, activeItems: store.activeItemCount) }
 
     var body: some View {
@@ -130,23 +144,30 @@ struct ShelfNamesView: View {
                         .foregroundStyle(Theme.secondary).accessibilityIdentifier("shelf.none")
                 }
                 ForEach($rows) { $row in
-                    HStack(spacing: 12) {
-                        Toggle(isOn: $row.on) { EmptyView() }.labelsHidden().accessibilityLabel(row.name.isEmpty ? "Include" : "Include \(row.name)")
-                        TextField("Name", text: $row.name, axis: .vertical).lineLimit(1...3).foregroundStyle(row.on ? Theme.ink : Theme.secondary)
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack(spacing: 12) {
+                            Toggle(isOn: $row.on) { EmptyView() }.labelsHidden().accessibilityLabel(row.name.isEmpty ? "Include" : "Include \(row.name)")
+                            TextField("Name", text: $row.name, axis: .vertical).focused($naming, equals: row.id).lineLimit(1...3).foregroundStyle(row.on ? Theme.ink : Theme.secondary)
+                        }
+                        if row.on, let problem = store.problem(withName: row.name) { Text(problem).font(.wbCaption).foregroundStyle(Theme.warning).fixedSize(horizontal: false, vertical: true) }
                     }
                 }
             } header: { Text("What's there?").font(.wbLabel).foregroundStyle(Theme.ink).textCase(nil) }
               footer: { if !rows.isEmpty { Text("Uncheck things you don't want to save. You can edit the names.").foregroundStyle(Theme.secondary) } }
             Section {
-                PlacePicker(selection: $placeID, recent: store.recentPlaces())
+                PlacePicker(selection: $placeID, recent: recents(store.revision) { store.recentPlaces() }, proposed: spokenPlace.flatMap { VoiceFiling.path(of: $0.target, in: store) })
             } header: { Text("Where do you keep them?").font(.wbLabel).foregroundStyle(Theme.ink).textCase(nil) }
         }
         .groundBackground()
         .safeAreaInset(edge: .bottom) {
             VStack(spacing: 8) {
+                // Nothing is left out quietly: the note says how many fit, and Unlimited saves the rest.
                 if !pro.unlocked, fits < chosen.count {
-                    Text(fits == 0 ? "Your free plan is full. Get Pro to add more." : "You can save \(fits) of these for free.")
+                    Text(fits <= 0 ? String(localized: "Your free notebook is full. Get Unlimited to add these.") : String(localized: "You can save \(fits) of these \(chosen.count) for free. Get Unlimited to save them all."))
                         .font(.wbCaption).foregroundStyle(Theme.pencil).frame(maxWidth: .infinity, alignment: .leading).accessibilityIdentifier("shelf.freeLeft")
+                    if fits > 0 {
+                        Button("Get Unlimited") { upgrade = true }.buttonStyle(SoftButtonStyle()).accessibilityIdentifier("shelf.unlimited")
+                    }
                 }
                 Button(saveTitle) { save() }
                     .buttonStyle(PrimaryButtonStyle()).accessibilityIdentifier("shelf.save")
@@ -155,13 +176,22 @@ struct ShelfNamesView: View {
             .padding(.horizontal, 20).padding(.vertical, 12).background(Theme.ground)
         }
         .navigationTitle("Several things").navigationBarTitleDisplayMode(.inline)
-        .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } } }
+        .toolbar {
+            ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+            // The keyboard comes back with this screen after choosing a place, over the button that saves.
+            ToolbarItemGroup(placement: .keyboard) { Spacer(); Button("Done") { naming = nil }.accessibilityIdentifier("shelf.doneTyping") }
+        }
         .task {
-            do { rows = ShelfReading.clean(try await reader.names(in: photo)).map { Row(name: $0) } }
-            catch { failed = true }
+            // This runs again on the way back from choosing a place. What was read, and corrected since, stays.
+            guard reading else { return }
+            let names = try? await reader.names(in: photo)
+            guard !Task.isCancelled else { return }
+            if let names { rows = ShelfReading.clean(names).map { Row(name: $0) } } else { failed = true }
             reading = false
         }
-        .sheet(isPresented: $upgrade) { NavigationStack { ProView() } }
+        .sheet(isPresented: $upgrade, onDismiss: { if resumeSave { resumeSave = false; save() } }) {
+            NavigationStack { ProView(reason: .things) { resumeSave = true } }
+        }
         .alert("Couldn't save", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) { Button("OK") { error = nil } } message: { Text(error ?? "") }
     }
 
@@ -173,8 +203,11 @@ struct ShelfNamesView: View {
     private func save() {
         guard fits > 0 else { upgrade = true; return }
         do {
-            let place = store.places.first { $0.id == placeID }
-            try store.addItems(named: Array(chosen.prefix(fits)), place: place, isPrivate: isPrivate)
+            let place = try store.together {
+                let place = try spokenPlace.flatMap { try VoiceFiling.resolve($0.target, in: store) } ?? store.places.first { $0.id == placeID }
+                try store.addItems(named: Array(chosen.prefix(fits)), place: place, isPrivate: isPrivate)
+                return place
+            }
             UserDefaults.standard.set(place?.id.uuidString, forKey: ItemEditor.lastPlaceKey)
             UserDefaults.standard.set(Date.now, forKey: ItemEditor.lastPlaceTimeKey)
             dismiss()

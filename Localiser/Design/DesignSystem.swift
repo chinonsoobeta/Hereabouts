@@ -19,7 +19,7 @@ enum Theme {
     static let rule = adaptive(0xD9D0E6, 0x3A3150)
     static let leader = adaptive(0xB4A9C7, 0x4A4062)
     static let amber = adaptive(0x9A4A14, 0xF0A86E)
-    /// The boxed note on Find (keeping up, stocktake): lilac by day, near-black by night.
+    /// The boxed note on Find (the recap, the stocktake): lilac by day, near-black by night.
     static let noteBox = adaptive(0xECE5F3, 0x211B2E)
     static let green = adaptive(0x2E6B3F, 0x8BD1A0)
     /// Grouped list rows: white by day, as the system draws them; the night board's raised surface by night,
@@ -163,7 +163,7 @@ struct NotebookLine: View {
     let name: String
     let detail: String
     var query = ""
-    /// Bold ink rather than pencil for the detail, where it is the answer (the Pro screen's plan card).
+    /// Bold ink rather than pencil for the detail, where it is the answer (the Unlimited screen's plan card).
     var strongDetail = false
     /// Overrides the detail's ink, as amber for a plan that is ending or over a limit.
     var detailColor: Color?
@@ -187,21 +187,22 @@ struct NotebookLine: View {
     }
     /// Name above detail, flush left. Without the full-width frame, a short pair sits in the middle of the row.
     private var stacked: some View { VStack(alignment: .leading, spacing: 6) { nameText; detailText }.frame(maxWidth: .infinity, alignment: .leading) }
-    private var nameText: some View { Text(highlighted(name)).font(.wbItem).foregroundStyle(Theme.ink).fixedSize(horizontal: false, vertical: true) }
+    private var nameText: some View { Text(Self.marked(name, query)).font(.wbItem).foregroundStyle(Theme.ink).fixedSize(horizontal: false, vertical: true) }
     private var detailText: some View {
-        Text(highlighted(detail)).font(strongDetail ? .wbBody.weight(.bold) : .wbCaption)
+        Text(Self.marked(detail, query)).font(strongDetail ? .wbBody.weight(.bold) : .wbCaption)
             .foregroundStyle(detailColor ?? (strongDetail ? Theme.ink : Theme.pencil)).fixedSize(horizontal: false, vertical: true)
     }
-    private func highlighted(_ text: String) -> AttributedString {
+    /// The words searched for, under the highlighter.
+    static func marked(_ text: String, _ query: String) -> AttributedString {
         var result = AttributedString(text)
-        let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !term.isEmpty else { return result }
-        var cursor = text.startIndex
-        while cursor < text.endIndex, let match = text.range(of: term, options: [.caseInsensitive, .diacriticInsensitive], range: cursor..<text.endIndex) {
-            if let lower = AttributedString.Index(match.lowerBound, within: result), let upper = AttributedString.Index(match.upperBound, within: result) {
-                result[lower..<upper].backgroundColor = Theme.highlighter
+        for term in ItemSearch.marks(for: query, in: text) {
+            var cursor = text.startIndex
+            while cursor < text.endIndex, let match = text.range(of: term, options: [.caseInsensitive, .diacriticInsensitive], range: cursor..<text.endIndex) {
+                if let lower = AttributedString.Index(match.lowerBound, within: result), let upper = AttributedString.Index(match.upperBound, within: result) {
+                    result[lower..<upper].backgroundColor = Theme.highlighter
+                }
+                cursor = match.upperBound
             }
-            cursor = match.upperBound
         }
         return result
     }
@@ -253,14 +254,17 @@ private struct PenTick: Shape {
 }
 
 struct IconTile: View {
+    @Environment(\.displayScale) private var displayScale
+    @State private var small = Kept<Data, CGImage?>()
     let systemImage: String
     var photo: Data? = nil
     var size: CGFloat = 48
     var tone: Stamp.Tone = .neutral
     var body: some View {
         Group {
-            if let photo, let image = UIImage(data: photo) {
-                Image(uiImage: image).resizable().scaledToFill()
+            // Small enough for a list of hundreds, and still sharp when a long photo fills the square. Kept while the row is.
+            if let photo, let image = small(photo, { PhotoResize.thumbnail(photo, pixels: Int(size * displayScale * 2)) }) {
+                Image(decorative: image, scale: displayScale).resizable().scaledToFill()
             } else {
                 Image(systemName: systemImage)
                     .font(.system(size: size * 0.42, weight: .medium))

@@ -150,7 +150,7 @@ final class LocalizationTests: XCTestCase {
     func testSiriTipExamplesAreSiriPhrases() throws {
         let all = try entries()
         let tips = all.filter { $0.catalog.hasSuffix("Localiser/Localizable.xcstrings") && $0.key.contains("in Hereabouts?”") }
-        XCTAssertEqual(tips.count, 2, "The Find tab tip and the introduction's line")
+        XCTAssertEqual(tips.count, 3, "The Find tab tip, and the introduction's Siri page for one thing and for several")
         let phrases = all.filter { $0.catalog.hasSuffix("AppShortcuts.xcstrings") }
         for tip in tips {
             for language in Self.languages {
@@ -209,7 +209,7 @@ final class LocalizationTests: XCTestCase {
                 if locs.values.contains(where: { Self.variesByDevice($0) }) { varied += 1 }
             }
         }
-        XCTAssertEqual(varied, 16, "14 strings that name the iPhone and 2 that say phone; the camera prompt says device, because the system reads it without device variations")
+        XCTAssertEqual(varied, 17, "15 strings that name the iPhone and 2 that say phone; the camera prompt says device, because the system reads it without device variations")
     }
 
     func testRoomIconsMatchEveryLanguage() {

@@ -5,7 +5,6 @@ import SQLite3
 /// compile this file, so the rows are built one way.
 struct LentOutRecord: Equatable, Sendable {
     var name: String
-    var isPrivate: Bool
     var person: String
     var since: Date
     /// The ask-back day as stored, "2026-11-12", if one was set.
@@ -23,20 +22,25 @@ struct LentOutRow: Equatable, Identifiable, Sendable {
 enum LentOutRows {
     /// The widget's kind, for `WidgetCenter.reloadTimelines(ofKind:)`.
     static let widgetKind = "dev.hereabouts.app.widget.lentout"
-    static let privateName = String(localized: "A private thing")
     /// What fits in a medium widget.
     static let fits = 4
 
-    /// Newest first, at most `limit`. A private thing shows as "A private thing"; who has it still shows.
+    /// What to ask for soonest first, so an overdue loan never drops off; then the ones with no date, newest first. At most
+    /// `limit`.
     static func rows(_ records: [LentOutRecord], limit: Int = fits, locale: Locale = .current, calendar: Calendar = .current) -> [LentOutRow] {
         func written(_ date: Date) -> String { date.formatted(Date.FormatStyle(locale: locale, calendar: calendar, timeZone: calendar.timeZone).month(.abbreviated).day()) }
-        let newest = records.sorted { $0.since != $1.since ? $0.since > $1.since : $0.name < $1.name }.prefix(limit)
-        return newest.enumerated().map { index, record in
-            LentOutRow(id: index,
-                       title: record.isPrivate || record.name.isEmpty ? privateName : record.name,
-                       person: record.person,
-                       sinceText: String(localized: "Since \(written(record.since))"),
-                       askBackText: askBackDate(record.askBackDay, calendar: calendar).map { String(localized: "Ask for it back \(written($0))") })
+        let ordered = records.map { (record: $0, askBack: askBackDate($0.askBackDay, calendar: calendar)) }.sorted { one, other in
+            let (first, second) = (one.askBack ?? .distantFuture, other.askBack ?? .distantFuture)
+            if first != second { return first < second }
+            return one.record.since != other.record.since ? one.record.since > other.record.since : one.record.name < other.record.name
+        }
+        return ordered.prefix(limit).enumerated().map { index, loan in
+            let record = loan.record
+            return LentOutRow(id: index,
+                              title: record.name,
+                              person: record.person,
+                              sinceText: String(localized: "Since \(written(record.since))"),
+                              askBackText: loan.askBack.map { String(localized: "Ask for it back \(written($0))") })
         }
     }
 
@@ -52,17 +56,17 @@ enum LentOutRows {
 }
 
 /// Reads who has what out of the notebook file. The widget calls this; it opens the file read-only
-/// and never writes. A private thing's name is not read at all.
+/// and never writes. A private thing isn't read at all, so neither its name nor who has it can show.
 enum LentOutReader {
     static func records(at url: URL) -> [LentOutRecord] {
         var db: OpaquePointer?
         guard sqlite3_open_v2(url.path, &db, SQLITE_OPEN_READONLY, nil) == SQLITE_OK, let db else { sqlite3_close(db); return [] }
         defer { sqlite3_close(db) }
         let sql = """
-            SELECT CASE WHEN b.ZISPRIVATE THEN '' ELSE b.ZNAME END, b.ZISPRIVATE, b.ZLENTTO, b.ZLENTAT,
+            SELECT b.ZNAME, b.ZLENTTO, b.ZLENTAT,
                    (SELECT MIN(d.ZDAYSTRING) FROM ZDEADLINE d WHERE d.ZITEM = b.Z_PK AND d.ZKINDRAW = 'askBack' AND d.ZDECISIONRAW = 'open')
             FROM ZBELONGING b
-            WHERE b.ZLENTTO IS NOT NULL AND b.ZLENTTO != '' AND b.ZLENTAT IS NOT NULL AND b.ZARCHIVED = 0
+            WHERE b.ZLENTTO IS NOT NULL AND b.ZLENTTO != '' AND b.ZLENTAT IS NOT NULL AND b.ZARCHIVED = 0 AND IFNULL(b.ZISPRIVATE, 0) = 0
             ORDER BY b.ZLENTAT DESC
             """
         var statement: OpaquePointer?
@@ -71,8 +75,8 @@ enum LentOutReader {
         func text(_ column: Int32) -> String? { sqlite3_column_text(statement, column).map { String(cString: $0) } }
         var records: [LentOutRecord] = []
         while sqlite3_step(statement) == SQLITE_ROW {
-            records.append(LentOutRecord(name: text(0) ?? "", isPrivate: sqlite3_column_int(statement, 1) != 0, person: text(2) ?? "",
-                                         since: Date(timeIntervalSinceReferenceDate: sqlite3_column_double(statement, 3)), askBackDay: text(4)))
+            records.append(LentOutRecord(name: text(0) ?? "", person: text(1) ?? "",
+                                         since: Date(timeIntervalSinceReferenceDate: sqlite3_column_double(statement, 2)), askBackDay: text(3)))
         }
         return records
     }

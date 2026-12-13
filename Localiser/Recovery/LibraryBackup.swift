@@ -33,14 +33,21 @@ struct LibraryBackup: Codable, Sendable {
         guard data.count <= Self.maximumBytes else { throw LocaliserError.invalidBackup(String(localized: "This backup would be over 200 MB. Choose fewer photos and documents.")) }
         return data
     }
-    /// What's inside, as a person would say it: "12 things, 5 places and 3 dates".
+    /// The things whose photo is in this backup.
+    var photos: Set<UUID> { Set(records.filter { $0.entity == "Belonging" && $0.attributes["photo"] != nil }.map(\.id)) }
+    /// How many of these things' photos this backup doesn't have: those it has none for, and those it has another picture for.
+    @MainActor func photosMissing(from items: [Belonging]) -> Int {
+        let held = Dictionary(records.compactMap { record in record.entity == "Belonging" ? record.attributes["photo"].map { (record.id, $0) } : nil }, uniquingKeysWith: { first, _ in first })
+        return items.count { item in item.photo.map { held[item.id] != .data($0) } ?? false }
+    }
+    /// What's inside, as a person would say it: "12 things, 4 photos, 5 places and 3 dates".
     var contents: String {
         let kinds: [(String, (Int) -> String)] = [
-            ("Belonging", { String(localized: "\($0) things") }), ("Place", { String(localized: "\($0) places") }),
+            ("Belonging", { String(localized: "\($0) things") }), ("Photo", { String(localized: "\($0) photos") }), ("Place", { String(localized: "\($0) places") }),
             ("Deadline", { String(localized: "\($0) dates") }), ("Kit", { String(localized: "\($0) kits") }),
             ("TripRecord", { String(localized: "\($0) trips") })]
         let parts = kinds.compactMap { entity, phrase -> String? in
-            let count = records.filter { $0.entity == entity }.count
+            let count = entity == "Photo" ? photos.count : records.filter { $0.entity == entity }.count
             return count == 0 ? nil : phrase(count)
         }
         guard let last = parts.last else { return String(localized: "An empty notebook") }
@@ -105,6 +112,12 @@ struct LibraryBackup: Codable, Sendable {
         return file
     }
 
+    /// A home someone named is worth warning about even before they put anything in it.
+    var isEmptyForRestore: Bool {
+        items.isEmpty && places.isEmpty && deadlines.isEmpty && kits.isEmpty && trips.isEmpty
+            && homes.count == 1 && homes.first?.name == Home.defaultName
+    }
+
     /// Restores a backup. With `replacingExisting`, the current library is erased in the same save,
     /// so a failure leaves it exactly as it was.
     func restore(_ file: LibraryBackup, replacingExisting: Bool = false) throws {
@@ -113,16 +126,14 @@ struct LibraryBackup: Codable, Sendable {
         let staging = NSManagedObjectContext(concurrencyType: .mainQueueConcurrencyType)
         staging.parent = context
         do {
-            if replacingExisting {
-                for entity in container.managedObjectModel.entities {
-                    if let name = entity.name { for object in try context.fetch(NSFetchRequest<NSManagedObject>(entityName: name)) { context.delete(object) } }
-                }
-            } else {
-                // A new notebook already has its first, empty home. It gives way to the backup's homes.
+            if replacingExisting { try deleteEverything() } else {
+                // A new notebook already has its first, empty home. It gives way to the backup's homes. A second one was made by someone.
                 for entity in container.managedObjectModel.entities where entity.name != "Home" {
                     if let name = entity.name, try context.count(for: NSFetchRequest<NSFetchRequestResult>(entityName: name)) > 0 { throw LocaliserError.libraryNotEmpty }
                 }
-                for home in try context.fetch(NSFetchRequest<HomeRecord>(entityName: "Home")) { context.delete(home) }
+                let homes = try context.fetch(NSFetchRequest<HomeRecord>(entityName: "Home"))
+                guard homes.count <= 1 else { throw LocaliserError.libraryNotEmpty }
+                for home in homes { context.delete(home) }
             }
             var objects: [UUID: NSManagedObject] = [:]
             for record in file.records {
@@ -141,9 +152,14 @@ struct LibraryBackup: Codable, Sendable {
                 try object.validateForInsert()
             }
             // One save: the restored records and any home they need land together.
-            try staging.save(); try ensureHomes(saving: false); try save()
-            try refresh()
+            try staging.save()
+            let restored = try ensureHomes(saving: false)
+            try save()
+            // Saved, but not read back as far as the homes: these are the ones there are.
+            if isStale { homes = restored }
         } catch { staging.rollback(); context.rollback(); try? refresh(); throw error }
+        // An older backup restored later takes its home name from the current notebook.
+        if let home = currentHome { switchHome(to: home) }
     }
 
     static var laterFields: Set<String> { ["perDay", "unlinked", "confirmedAt", "isPrivate", "missingSince", "lentTo", "lentAt", "kindRaw", "by"] }
@@ -226,12 +242,21 @@ struct LibraryBackup: Codable, Sendable {
         }).joined(separator: "\r\n") + "\r\n"
     }
 
+    /// Erases everything and leaves one empty home, in one save: if any of it fails, the notebook stays exactly as it was.
+    /// The old home's name can be an address, so the new one starts as Home, and that name is no longer kept for later.
     func resetLibrary() throws {
         forgetUndo()
+        do { try deleteEverything() } catch { context.rollback(); try? refresh(); throw error }
+        let home = insertHome(named: Home.defaultName)
+        try save()
+        if isStale { homes = [home] }
+        switchHome(to: home)
+    }
+
+    /// Marks every record as deleted, without saving.
+    private func deleteEverything() throws {
         for entity in container.managedObjectModel.entities {
             if let name = entity.name { for object in try context.fetch(NSFetchRequest<NSManagedObject>(entityName: name)) { context.delete(object) } }
         }
-        try save()
-        try ensureHomes(); try refresh()
     }
 }

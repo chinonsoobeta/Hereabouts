@@ -23,6 +23,33 @@ final class IntentsTests: XCTestCase {
         XCTAssertEqual(FindThingIntent.answer(for: loose), "Torch is archived.")
     }
 
+    /// Siri says the path aloud innermost first, joined the way the notebook nests places ("in"), never with "›" and
+    /// never with words it can't know, such as "on" or "of". The screen keeps the written path (Dec 2026).
+    func testSpokenAnswersReadAsSentences() throws {
+        let store = try LocaliserStore(inMemory: true)
+        let garage = try store.addPlace(name: "Garage")
+        let wall = try store.addPlace(name: "Back wall", parent: garage)
+        let tin = try store.addPlace(name: "Blue tin", parent: wall)
+        let charger = try store.addItem(name: "Spare charger", place: tin)
+        let box = try store.addItem(name: "IKEA box", place: garage)
+        XCTAssertEqual(FindThingIntent.answer(for: charger, spoken: true), "You keep your spare charger in Blue tin, in Back wall, in Garage.")
+        XCTAssertEqual(FindThingIntent.answer(for: charger), "Spare charger is in Garage › Back wall › Blue tin.", "The written answer is unchanged")
+        XCTAssertEqual(FindThingIntent.answer(for: box, spoken: true), "You keep your IKEA box in Garage.", "Capitals that mean something stay")
+        try store.lend(charger, to: "Sam", askBackOn: nil, on: Date(timeIntervalSince1970: 1_800_000_000))
+        XCTAssertFalse(FindThingIntent.answer(for: charger, spoken: true).contains("›"))
+        try store.gotBack(charger)
+        try store.markMissing(charger)
+        XCTAssertEqual(FindThingIntent.answer(for: charger, spoken: true), "Spare charger is marked missing. It was last in Blue tin, in Back wall, in Garage.")
+        charger.missingSince = nil
+        let cabin = try store.addHome(name: "Cabin")
+        let porch = try store.addPlace(name: "Porch", home: cabin)
+        let lamp = try store.addItem(name: "Lamp", place: porch)
+        XCTAssertEqual(FindThingIntent.answer(for: lamp, severalHomes: true, spoken: true), "You keep your lamp in Porch, in Cabin.")
+        XCTAssertEqual(FindThingIntent.answer(for: lamp, severalHomes: true), "Lamp is in Cabin › Porch.")
+        charger.isPrivate = true
+        XCTAssertEqual(FindThingIntent.answer(for: charger, spoken: true), "That one's private. Open Hereabouts to see it.", "Private stays private aloud too")
+    }
+
     func testThingQueryMatchesNamesAndAliasesButNotArchived() async throws {
         let store = try LocaliserStore(inMemory: true)
         IntentLibrary.store = store

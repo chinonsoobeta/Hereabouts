@@ -35,7 +35,8 @@ final class AuditClaudeTests: XCTestCase {
         for blank in ["", " ", "\n"] {
             XCTAssertFalse(ThingQuery.matches(blank, in: store).contains(ring), "A blank search (\(blank.debugDescription)) listed a private thing")
         }
-        XCTAssertTrue(ThingQuery.matches("ring", in: store).contains(ring), "Asking by name still finds it")
+        XCTAssertTrue(ThingQuery.matches("grandma's ring", in: store).contains(ring), "Asking by its name still finds it")
+        XCTAssertFalse(ThingQuery.matches("ring", in: store).contains(ring), "Part of it doesn't show the rest (Dec 2026)")
     }
 
     /// Finding 3. A weekly backup made while the phone's clock was ahead (set by hand, or a dead battery's wrong date)
@@ -49,12 +50,12 @@ final class AuditClaudeTests: XCTestCase {
 
         let afterBackup = try XCTUnwrap(UserDefaults(suiteName: "Audit.\(UUID().uuidString)"))
         afterBackup.set(yearAhead, forKey: AutomaticBackups.lastKey)
-        XCTAssertTrue(AutomaticBackups(folder: folder, now: { now }, isPro: true, defaults: afterBackup).isDue(),
+        XCTAssertTrue(AutomaticBackups(folder: folder, now: { now }, defaults: afterBackup).isDue(),
                       "A last backup dated a year ahead stops automatic backups for a year")
 
         let afterAttempt = try XCTUnwrap(UserDefaults(suiteName: "Audit.\(UUID().uuidString)"))
         afterAttempt.set(yearAhead, forKey: AutomaticBackups.attemptKey)
-        XCTAssertTrue(AutomaticBackups(folder: folder, now: { now }, isPro: true, defaults: afterAttempt).isDue(),
+        XCTAssertTrue(AutomaticBackups(folder: folder, now: { now }, defaults: afterAttempt).isDue(),
                       "A failed try dated a year ahead stops automatic backups for a year")
     }
 }

@@ -18,7 +18,7 @@ enum HereaboutsIntentError: Error, CustomLocalizedStringResourceConvertible {
     var localizedStringResource: LocalizedStringResource {
         switch self {
         case .notFound: "That thing isn't in your notebook anymore."
-        case .freeLimit: "You can save \(CreationKind.item.freeLimit) things for free. Open Hereabouts to get Pro, or archive a thing first."
+        case .freeLimit: "You can save \(CreationKind.item.freeLimit) things for free. Open Hereabouts to get Unlimited, or archive a thing first."
         case .emptyName: "Give your thing a name."
         }
     }
@@ -50,13 +50,34 @@ struct ThingQuery: EntityStringQuery {
     @MainActor func entities(matching string: String) async throws -> [ThingEntity] {
         Self.matches(string, in: try IntentLibrary.open()).map(ThingEntity.init)
     }
-    /// A private thing is only found by its name or another name, so a place or note doesn't give it away.
+    /// A private thing is only found by its whole name or another name, so "pass" or its place doesn't give it away.
     @MainActor static func matches(_ string: String, in store: LocaliserStore) -> [Belonging] {
-        // A blank query matches everything in Find, but here it would list private things.
-        let named = !ItemSearch.normalized(string).isEmpty
-        return ItemSearch.results(query: string, entries: store.searchIndex, archived: false)
-            .filter { !$0.isPrivate || named && ItemSearch.score(query: string, name: $0.name, aliases: $0.aliases, place: "", notes: "") != nil }
+        ItemSearch.results(query: string, entries: store.searchIndex, archived: false)
+            .filter { !$0.isPrivate || isWholeName(string, of: $0) }
             .prefix(12).map { $0 }
+    }
+    /// Word for word, with only "my", "the" or "our" allowed in front of what was asked. The voice sheet reads past small words
+    /// and plurals, which here would let "Vitamin" bring up "Vitamin A".
+    @MainActor private static func isWholeName(_ asked: String, of item: Belonging) -> Bool {
+        let asked = wordsAndSymbols(asked)
+        let names = ([item.name] + item.aliases.components(separatedBy: .newlines)).map(wordsAndSymbols).filter { !$0.isEmpty }
+        return names.contains(asked) || ["my", "the", "our"].contains(asked.first) && names.contains(Array(asked.dropFirst()))
+    }
+    /// A name's words, and the symbols search reads past, because "Blood type A" isn't all of "Blood type A+", nor "C" of "C++".
+    /// A dash only counts on the end of something, as in "A-": between words or letters, as in "USB-C", it isn't said.
+    private static func wordsAndSymbols(_ name: String) -> [String] {
+        let name = Array(name.trimmingCharacters(in: .whitespacesAndNewlines))
+        var found: [String] = [], words = ""
+        for (at, character) in name.enumerated() {
+            let sides = [at == 0 ? " " : name[at - 1], at == name.count - 1 ? " " : name[at + 1]]
+            // Typed or pasted, a hyphen comes in many shapes.
+            let dash = character == "−" || character.unicodeScalars.first?.properties.generalCategory == .dashPunctuation
+            let silent = at > 0 && at + 1 < name.count && (sides.allSatisfy(\.isWhitespace) || sides.allSatisfy { $0.isLetter || $0.isNumber })
+            guard "+*#&@%$=<>^~|".contains(character) || dash && !silent else { words.append(character); continue }
+            found += ItemSearch.split(words).words + [dash ? "-" : String(character)]
+            words = ""
+        }
+        return found + ItemSearch.split(words).words
     }
     @MainActor func suggestedEntities() async throws -> [ThingEntity] {
         try Self.shareable(in: IntentLibrary.open()).map(ThingEntity.init)
@@ -136,20 +157,52 @@ struct FindThingIntent: AppIntent {
     @MainActor func perform() async throws -> some IntentResult & ProvidesDialog {
         let store = try IntentLibrary.open()
         guard let item = store.items.first(where: { $0.id == thing.id && !$0.isDeleted }) else { throw HereaboutsIntentError.notFound }
-        return .result(dialog: IntentDialog(stringLiteral: Self.answer(for: item, severalHomes: store.hasSeveralHomes)))
+        // Read aloud, the path is a sentence; on screen it is the written path, as in the app (Dec 2026).
+        let spoken = Self.answer(for: item, severalHomes: store.hasSeveralHomes, spoken: true)
+        let written = Self.answer(for: item, severalHomes: store.hasSeveralHomes)
+        return .result(dialog: IntentDialog(full: LocalizedStringResource(stringLiteral: spoken), supporting: LocalizedStringResource(stringLiteral: written)))
     }
 
-    @MainActor static func answer(for item: Belonging, severalHomes: Bool = false) -> String {
+    /// What Siri says. `spoken` reads the path innermost first ("Blue tin, in Back wall, in Garage") for a voice-only
+    /// answer; otherwise it is written as the app writes it ("Garage › Back wall › Blue tin").
+    @MainActor static func answer(for item: Belonging, severalHomes: Bool = false, spoken: Bool = false) -> String {
         if item.isPrivate { return String(localized: "That one's private. Open Hereabouts to see it.") }
-        // With several homes, the home leads, as in PlaceEntity.
-        let path = item.place.map { place in severalHomes ? place.home.map { "\($0.name) › \(place.path)" } ?? place.path : place.path }
+        // With several homes, the home leads, as in PlaceEntity; aloud it comes last.
+        let path = item.place.map { place in
+            let home = severalHomes ? place.home?.name : nil
+            return spoken ? spokenPath(place, home: home) : home.map { "\($0) › \(place.path)" } ?? place.path
+        }
         if item.archived { return path.map { String(localized: "\(item.name) is archived. It was last in \($0).") } ?? String(localized: "\(item.name) is archived.") }
         if item.isMissing { return path.map { String(localized: "\(item.name) is marked missing. It was last in \($0).") } ?? String(localized: "\(item.name) is marked missing.") }
         // Lent: who has it and since when, not the shelf it usually lives on (owner's wording, 13 Nov).
         if item.isLent { return item.lentAt.map { String(localized: "You lent your \(item.name) to \(item.lentTo) on \($0.formatted(.dateTime.day().month(.wide))) and haven't received it back yet.") } ?? String(localized: "You lent your \(item.name) to \(item.lentTo) and haven't received it back yet.") }
         if let trip = item.packedTrips.first { return path.map { String(localized: "\(item.name) is packed for \(trip.name). You keep it in \($0).") } ?? String(localized: "\(item.name) is packed for \(trip.name).") }
         guard let path else { return String(localized: "You've saved \(item.name), but haven't added a place yet.") }
-        return String(localized: "\(item.name) is in \(path).")
+        // "You keep your keys in…" reads right for one thing or several, where "is" would not.
+        return spoken ? String(localized: "You keep your \(spokenName(item.name)) in \(path).") : String(localized: "\(item.name) is in \(path).")
+    }
+
+    /// Each place inside the next, innermost first, the only relationship the notebook knows: "Blue tin, in Back wall,
+    /// in Garage". Never "on" or "of", which would be a guess.
+    @MainActor static func spokenPath(_ place: Place, home: String?) -> String {
+        var levels: [String] = []
+        var current: Place? = place
+        while let node = current { levels.append(node.name); current = node.parent }
+        if let home { levels.append(home) }
+        return levels.dropFirst().reduce(levels[0]) { String(localized: "\($0), in \($1)") }
+    }
+
+    /// "spare keys" are, "passport" is: the last word ends as an English plural does. Only for the phrase the introduction
+    /// shows; the other languages show one that reads right either way.
+    static func soundsPlural(_ name: String) -> Bool {
+        guard let last = name.split(separator: " ").last?.lowercased() else { return false }
+        return VoiceLanguage.english.singular(last) != last
+    }
+
+    /// "spare keys" from "Spare keys", as it would be said; "IKEA box" keeps its capitals.
+    static func spokenName(_ name: String) -> String {
+        guard let first = name.first, name.dropFirst().first?.isLowercase ?? true else { return name }
+        return first.lowercased() + name.dropFirst()
     }
 }
 

@@ -39,6 +39,7 @@ struct HomesView: View {
     @State private var adding = false
     @State private var name = ""
     @State private var upgrade = false
+    @State private var resumeAdding = false
     @State private var error: String?
 
     var body: some View {
@@ -80,22 +81,28 @@ struct HomesView: View {
             if showsDone { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() }.fontWeight(.semibold) } }
             ToolbarItem(placement: .primaryAction) {
                 Button("Add a home", systemImage: "plus") {
+                    name = ""
                     guard pro.allows(.home, count: store.homes.count) else { upgrade = true; return }
-                    name = ""; adding = true
+                    adding = true
                 }.accessibilityIdentifier("home.add")
             }
         }
         .alert("New home", isPresented: $adding) {
             TextField("Mom's house", text: $name).accessibilityIdentifier("home.name")
             Button("Cancel", role: .cancel) {}
-            Button("Add") { attempt { try store.addHome(name: name) } }
+            Button("Add") {
+                guard pro.allows(.home, count: store.homes.count) else { upgrade = true; return }
+                attempt { try store.addHome(name: name) }
+            }
         } message: { Text("You can add a parent's home, a storage unit or a boat.") }
         .alert("Rename home", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
             TextField("Name", text: $name)
             Button("Cancel", role: .cancel) { renaming = nil }
             Button("Save") { if let home = renaming { attempt { try store.renameHome(home, to: name) } }; renaming = nil }
         }
-        .sheet(isPresented: $upgrade) { NavigationStack { ProView() } }
+        .sheet(isPresented: $upgrade, onDismiss: { if resumeAdding { resumeAdding = false; adding = true } }) {
+            NavigationStack { ProView(reason: .homes) { resumeAdding = true } }
+        }
         .alert("Couldn't change that", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) { Button("OK") { error = nil } } message: { Text(error ?? "") }
     }
 

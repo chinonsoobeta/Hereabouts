@@ -3,14 +3,14 @@
   "nonRenewingSubscriptions" : [],
   "products" : [
     {
-      "displayPrice" : "49.99",
+      "displayPrice" : "9.99",
       "familyShareable" : true,
       "internalID" : "6422170010",
       "localizations" : [
-        { "description" : "Unlimited things, kits and scans. Pay once.", "displayName" : "Hereabouts Pro Lifetime", "locale" : "en_US" }
+        { "description" : "Unlimited things, packing kits and homes. Pay once.", "displayName" : "Hereabouts Unlimited", "locale" : "en_US" }
       ],
       "productID" : "dev.hereabouts.pro.lifetime",
-      "referenceName" : "Hereabouts Pro Lifetime (local testing)",
+      "referenceName" : "Hereabouts Unlimited (local testing)",
       "type" : "NonConsumable"
     }
   ],
@@ -34,7 +34,7 @@
           ],
           "productID" : "dev.hereabouts.pro.yearly",
           "recurringSubscriptionPeriod" : "P1Y",
-          "referenceName" : "Hereabouts Pro Yearly (local testing)",
+          "referenceName" : "Hereabouts Pro Yearly (legacy, local testing)",
           "subscriptionGroupID" : "21500001",
           "type" : "RecurringSubscription",
           "winbackOffers" : []
@@ -52,7 +52,7 @@
           ],
           "productID" : "dev.hereabouts.pro.monthly",
           "recurringSubscriptionPeriod" : "P1M",
-          "referenceName" : "Hereabouts Pro Monthly (local testing)",
+          "referenceName" : "Hereabouts Pro Monthly (legacy, local testing)",
           "subscriptionGroupID" : "21500001",
           "type" : "RecurringSubscription",
           "winbackOffers" : []

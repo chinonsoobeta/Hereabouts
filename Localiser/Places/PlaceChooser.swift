@@ -8,28 +8,29 @@ import SwiftUI
             .filter { !$0.isEmpty }
     }
 
-    /// Finds or creates each level of a typed path under `parent`, reusing places that already exist.
+    /// Finds or creates each level of a typed path under `parent`, reusing places that already exist. New levels are saved
+    /// together, or none are.
     @discardableResult
     func place(forPath text: String, under parent: Place? = nil, home: HomeRecord? = nil) throws -> Place {
-        let parts = Self.pathComponents(text)
-        guard !parts.isEmpty else { throw LocaliserError.nameRequired }
-        for part in parts { _ = try requiredName(part) }
-        var current = parent
-        for part in parts {
-            if let existing = duplicatePlace(named: part, parent: current, home: home) { current = existing }
-            else { current = try addPlace(name: part, parent: current, home: home) }
-        }
-        return current!
+        let (found, new) = try levels(ofPath: text, under: parent, home: home)
+        guard let place = insertPlaces(new, in: found, home: home) else { throw LocaliserError.nameRequired }
+        if !new.isEmpty { try save() }
+        return place
     }
 
-    /// The deepest level of a typed path that already exists, or `parent` when even the first level is new.
-    func deepestExistingPlace(forPath text: String, under parent: Place? = nil, home: HomeRecord? = nil) -> Place? {
-        var current = parent
-        for part in Self.pathComponents(text) {
-            guard let existing = duplicatePlace(named: part, parent: current, home: home) else { break }
-            current = existing
-        }
-        return current
+    /// How a typed path meets the notebook: the deepest level that's already there, or `parent` when even the first is new, and
+    /// the levels still to make. Every name is checked.
+    func levels(ofPath text: String, under parent: Place? = nil, home: HomeRecord? = nil) throws -> (found: Place?, new: [String]) {
+        let parts = try Self.pathComponents(text).map(requiredName)
+        guard !parts.isEmpty else { throw LocaliserError.nameRequired }
+        var found = parent, new = parts[...]
+        while let part = new.first, let existing = duplicatePlace(named: part, parent: found, home: home) { found = existing; new.removeFirst() }
+        return (found, Array(new))
+    }
+
+    /// Makes places one inside the next, without saving them. The deepest, or `place` when there are none to make.
+    func insertPlaces(_ names: [String], in place: Place?, home: HomeRecord?) -> Place? {
+        names.reduce(place) { insertPlace(named: $1, in: $0, home: home) }
     }
 }
 
@@ -46,11 +47,13 @@ struct PlacePicker: View {
     var recent: [Place] = []
     /// Whose places to offer. The current home when nil.
     var home: HomeRecord? = nil
+    /// A place that will be made on saving, shown as the choice until then.
+    var proposed: String? = nil
     /// Keeps the title on the left and the place small on the right, for a row whose "None" alone wouldn't say what it's for.
     var labelled = false
     var body: some View {
         let _ = store.revision
-        let place = store.places.first { $0.id == selection }
+        let path = store.places.first { $0.id == selection }?.path ?? proposed
         NavigationLink {
             PlaceChooser(selection: $selection, excluded: excluded, noneTitle: noneTitle, suggested: recent, suggestedTitle: String(localized: "Recent"), home: home)
         } label: {
@@ -58,20 +61,20 @@ struct PlacePicker: View {
                 HStack(spacing: 12) {
                     Text(title).foregroundStyle(Theme.ink)
                     Spacer(minLength: 8)
-                    if let place {
-                        PlaceBreadcrumb(path: place.path).multilineTextAlignment(.trailing)
+                    if let path {
+                        PlaceBreadcrumb(path: path).multilineTextAlignment(.trailing)
                     } else {
                         Text(noneTitle).font(.wbCaption).foregroundStyle(Theme.secondary)
                     }
                 }
-            } else if let place {
-                PlaceBreadcrumb(path: place.path, font: .body).frame(maxWidth: .infinity, alignment: .leading)
+            } else if let path {
+                PlaceBreadcrumb(path: path, font: .body).frame(maxWidth: .infinity, alignment: .leading)
             } else {
                 Text(title).foregroundStyle(Theme.secondary).frame(maxWidth: .infinity, alignment: .leading)
             }
         }
         .accessibilityLabel(title)
-        .accessibilityValue(place?.path ?? noneTitle)
+        .accessibilityValue(path ?? noneTitle)
         .accessibilityIdentifier("place.picker")
     }
 }
@@ -89,6 +92,8 @@ struct PlaceChooser: View {
     var title = String(localized: "Choose a place")
     /// Whose places to offer, and where a typed place is made. The current home when nil.
     var home: HomeRecord? = nil
+    /// Given a typed path that isn't there yet, for a caller that makes it along with its own change. Otherwise it's made at once.
+    var typedNew: ((String) -> Void)? = nil
     @State private var query = ""
     @State private var error: String?
 
@@ -180,8 +185,10 @@ struct PlaceChooser: View {
     /// being edited is refused before anything is created, so nothing is left behind.
     private func create() {
         do {
-            if let excluded, store.deepestExistingPlace(forPath: query, home: scopeHome)?.isWithin(excluded) == true { throw LocaliserError.placeCycle }
-            choose(try store.place(forPath: query, under: nil, home: scopeHome).id)
+            let (found, new) = try store.levels(ofPath: query, home: scopeHome)
+            if let excluded, found?.isWithin(excluded) == true { throw LocaliserError.placeCycle }
+            if let typedNew, !new.isEmpty { typedNew(query); dismiss(); return }
+            choose(try store.place(forPath: query, home: scopeHome).id)
         } catch { self.error = error.plainMessage() }
     }
 }

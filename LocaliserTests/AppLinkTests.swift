@@ -69,6 +69,8 @@ final class WindowStateTests: XCTestCase {
         XCTAssertEqual(Destination(tab: .packing, keeping: .trip(id)), .trip(id))
         XCTAssertEqual(Destination(tab: .packing, keeping: .place(id)), .trips)
         XCTAssertEqual(Destination(tab: .find, keeping: .kit(id)), .find)
+        // A shortcut or a recap that asks for Find needs Find itself on screen, or nothing answers it.
+        XCTAssertEqual(Destination(tab: .find, keeping: .allThings), .find)
         let ui = WindowState()
         ui.destination = .kit(id)
         XCTAssertEqual(ui.tab, .packing)
@@ -172,6 +174,14 @@ final class WindowStateTests: XCTestCase {
 /// M67: a thing dropped on a place in the sidebar moves the way the Move sheet moves it, and the layout follows the width.
 @MainActor
 final class DropAndLayoutTests: XCTestCase {
+    /// What dropping these on a place in the sidebar does: all of them move together, or none do and it says why. Returns how many did.
+    private func drop(_ ids: [UUID], on place: Place, in store: LocaliserStore) throws -> Int {
+        guard let move = store.move(dropping: ids, on: place) else { return 0 }
+        try store.perform(move)
+        guard case .moved(let count, _)? = store.undoable?.kind else { return 0 }
+        return count
+    }
+
     func testDroppingAThingOnAPlaceMovesItLikeTheMoveSheet() throws {
         let store = try LocaliserStore(inMemory: true)
         let kitchen = try store.addPlace(name: "Kitchen")
@@ -180,7 +190,7 @@ final class DropAndLayoutTests: XCTestCase {
         let tin = try store.addItem(name: "Tin", place: kitchen)
         let before = Date.now.addingTimeInterval(-60)
         kettle.confirmedAt = before
-        XCTAssertEqual(try store.moveDropped([kettle.id], to: garage), 1)
+        XCTAssertEqual(try drop([kettle.id], on: garage, in: store), 1)
         try store.move(tin, to: garage)
         XCTAssertEqual(kettle.place, garage)
         XCTAssertEqual(kettle.home, garage.home)
@@ -200,7 +210,7 @@ final class DropAndLayoutTests: XCTestCase {
         let kettle = try store.addItem(name: "Kettle", place: kitchen)
         let confirmed = try XCTUnwrap(kettle.confirmedAt)
         let moves = kettle.movements.count
-        XCTAssertEqual(try store.moveDropped([kettle.id], to: kitchen), 0)
+        XCTAssertEqual(try drop([kettle.id], on: kitchen, in: store), 0)
         XCTAssertEqual(kettle.movements.count, moves, "No history is written")
         XCTAssertEqual(kettle.confirmedAt, confirmed)
     }
@@ -213,7 +223,7 @@ final class DropAndLayoutTests: XCTestCase {
         let boat = try store.addHome(name: "The boat")
         let galley = try store.addPlace(name: "Galley")
         XCTAssertEqual(galley.home, boat)
-        XCTAssertEqual(try store.moveDropped([kettle.id], to: galley), 0, "A thing changes home through Move to another home")
+        XCTAssertThrowsError(try drop([kettle.id], on: galley, in: store), "A thing changes home through Move to another home") { XCTAssertEqual($0 as? LocaliserError, .wrongHome) }
         XCTAssertEqual(kettle.place, kitchen)
         XCTAssertEqual(kettle.home, flat)
         store.switchHome(to: flat)
@@ -221,7 +231,8 @@ final class DropAndLayoutTests: XCTestCase {
         let goneID = gone.id
         try store.deleteItem(gone)
         let pantry = try store.addPlace(name: "Pantry")
-        XCTAssertEqual(try store.moveDropped([goneID, UUID()], to: pantry), 0)
+        XCTAssertThrowsError(try drop([goneID, UUID()], on: pantry, in: store)) { XCTAssertEqual($0 as? LocaliserError, .selectionChanged) }
+        XCTAssertEqual(try drop([kettle.id, kettle.id], on: pantry, in: store), 1, "One picked up twice moves once")
     }
 
     func testAPrivateThingMovesAndNeverCarriesItsNameInTheDrag() throws {
@@ -229,13 +240,13 @@ final class DropAndLayoutTests: XCTestCase {
         let drawer = try store.addPlace(name: "Drawer")
         let safe = try store.addPlace(name: "Safe")
         let passport = try store.addItem(name: "Passport", place: drawer, isPrivate: true)
-        XCTAssertEqual(try store.moveDropped([passport.id], to: safe), 1)
+        XCTAssertEqual(try drop([passport.id], on: safe, in: store), 1)
         XCTAssertEqual(passport.place, safe)
         XCTAssertTrue(passport.isPrivate)
-        let payload = try XCTUnwrap(String(data: JSONEncoder().encode(ThingDrag(id: passport.id)), encoding: .utf8))
+        let payload = try XCTUnwrap(String(data: JSONEncoder().encode(ThingDrag(ids: [passport.id])), encoding: .utf8))
         XCTAssertFalse(payload.contains("Passport"))
         XCTAssertFalse(payload.contains("Drawer"))
-        XCTAssertEqual(try JSONDecoder().decode(ThingDrag.self, from: Data(payload.utf8)).id, passport.id)
+        XCTAssertEqual(try JSONDecoder().decode(ThingDrag.self, from: Data(payload.utf8)).ids, [passport.id])
     }
 
     func testTheDragTypeIsDeclaredSoOnlyHereaboutsTakesIt() throws {

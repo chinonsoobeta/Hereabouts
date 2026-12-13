@@ -22,42 +22,39 @@ import StoreKitTest
             try audit(app, [.elementDetection, .hitRegion, .sufficientElementDescription, .trait])
         }
         app.tabBars.buttons["Settings"].tap()
-        let pro = app.buttons["Hereabouts Pro"]
+        let pro = app.buttons["Hereabouts Unlimited"]
         XCTAssertTrue(pro.waitForExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts["Reminders"].exists, "Settings explains reminders and offers to turn them on")
         pro.tap()
-        // The plan you're on, then Free and Pro side by side (owner, 10 Nov).
-        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Your plan'")).firstMatch.waitForExistence(timeout: 5), app.debugDescription)
-        XCTAssertTrue(app.staticTexts["Free and Pro"].exists)
+        // One purchase, no plans to choose (Dec 2026), then the plan you're on and Free and Unlimited side by side.
+        XCTAssertTrue(app.staticTexts["Make room for everything."].waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertTrue(app.staticTexts["Pay once. No subscription."].exists)
+        XCTAssertTrue(app.staticTexts["Free and Unlimited"].exists)
         XCTAssertTrue(app.descendants(matching: .any).matching(NSPredicate(format: "label == 'Things' AND value BEGINSWITH 'Free: '")).firstMatch.exists, "The table's rows read both columns\n\(app.debugDescription)")
-        XCTAssertTrue(app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH 'Lending' AND value == 'Free: Included. Pro: Included.'")).firstMatch.exists, "Lending has its own row, free on both plans (beta feedback, 12 Nov)\n\(app.debugDescription)")
-        // Three plans, yearly chosen first, and the trial button, from the local StoreKit configuration.
-        // iOS 26.5's local StoreKit service doesn't serve products, so the plan checks run on iOS 27.
-        let yearly = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Yearly'")).firstMatch
-        if yearly.waitForExistence(timeout: 10) {
-            XCTAssertTrue(yearly.isSelected)
-            XCTAssertTrue(app.staticTexts["Three ways to pay for Pro"].exists)
-            XCTAssertFalse(yearly.label.contains("·"), "Each price on its own line, no middle dots: \(yearly.label)")
-            XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Monthly'")).firstMatch.exists)
-            XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label == 'Try free for 1 week' OR label BEGINSWITH 'Subscribe for'")).firstMatch.exists)
-            app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Lifetime'")).firstMatch.tap()
-            XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Buy once for'")).firstMatch.waitForExistence(timeout: 3))
+        XCTAssertTrue(app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH 'Lending' AND value == 'Free: Included. Unlimited: Included.'")).firstMatch.exists, "Lending has its own row, free on both plans (beta feedback, 12 Nov)\n\(app.debugDescription)")
+        XCTAssertTrue(app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH 'Automatic backups' AND value == 'Free: Included. Unlimited: Included.'")).firstMatch.exists, "Backups are free (Dec 2026)\n\(app.debugDescription)")
+        XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label CONTAINS[c] 'trial' OR label CONTAINS[c] 'subscribe' OR label CONTAINS 'Pro'")).firstMatch.exists, "No trial, subscription or Pro wording for a new customer\n\(app.debugDescription)")
+        // The price is the App Store's own, from the local StoreKit configuration. iOS 26.5's local StoreKit service
+        // doesn't serve products, so the price check runs on iOS 27.
+        let buy = app.buttons["unlimited.buy"]
+        if buy.waitForExistence(timeout: 10) {
+            XCTAssertEqual(buy.label, "Unlock for $9.99")
         } else if #available(iOS 27, *) {
-            XCTFail("The plans should load on iOS 27 and later")
+            XCTFail("The purchase should load on iOS 27 and later")
         } else {
-            XCTAssertTrue(app.staticTexts["Pro isn't available to buy right now. Try again later."].exists)
+            XCTAssertTrue(app.staticTexts["Unlimited isn't available to buy right now. Check your connection and try again."].exists)
         }
         for link in ["Privacy Policy", "Terms of Use"] {
             let element = app.links[link].exists ? app.links[link] : app.buttons[link]
             reveal(element, in: app); XCTAssertTrue(element.exists, "\(link) link is missing")
         }
-        let restorePurchase = app.buttons["Restore purchases"]
+        let restorePurchase = app.buttons["Restore purchase"]
         reveal(restorePurchase, in: app)
         XCTAssertTrue(restorePurchase.isHittable)
-        let paywall = XCTAttachment(screenshot: app.screenshot()); paywall.name = "Lifetime Pro"; paywall.lifetime = .keepAlways; add(paywall)
+        let paywall = XCTAttachment(screenshot: app.screenshot()); paywall.name = "Hereabouts Unlimited"; paywall.lifetime = .keepAlways; add(paywall)
         try audit(app, [.elementDetection, .hitRegion, .sufficientElementDescription, .trait])
-        app.navigationBars["Pro"].buttons["Settings"].tap()
-        openLeaving(in: app)
+        app.navigationBars["Unlimited"].buttons["Settings"].tap()
+        openBackups(in: app)
         let csv = app.buttons["Export a spreadsheet"]
         for _ in 0..<8 { if csv.isHittable { break }; app.swipeUp() }
         XCTAssertTrue(csv.isHittable)
@@ -76,28 +73,61 @@ import StoreKitTest
         confirmation.buttons["Cancel"].tap()
     }
 
-    func testOnboardingNamesHomeAndWritesFirstThing() throws {
+    /// The introduction asks nothing before the first thing (the home is "Home" until renamed), then finds that thing,
+    /// then offers Siri by its name, then reminders (Dec 2026).
+    func testOnboardingWritesFindsAndOffersSiri() throws {
         let app = XCUIApplication()
         app.launchArguments = ["-AppleLanguages", "(en)", "-AppleLocale", "en_US", "--ui-test-library", UUID().uuidString, "--show-onboarding"]
         app.launch()
-        XCTAssertTrue(app.staticTexts["Your notebook for things at home."].waitForExistence(timeout: 5))
-        try audit(app, [.contrast, .elementDetection, .hitRegion, .sufficientElementDescription, .textClipped, .trait])
-        app.buttons["My apartment"].tap()
-        app.buttons["Open your notebook"].tap()
         XCTAssertTrue(app.staticTexts["What do you often look for?"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.textFields["What do you call home?"].exists, "No home to name first")
+        XCTAssertTrue(app.buttons["onboarding.say"].exists, "Voice is offered in English")
+        XCTAssertTrue(app.staticTexts["Page 1 of 3"].exists, "Without a place there's no Siri page to count\n\(app.debugDescription)")
+        try audit(app, [.contrast, .elementDetection, .hitRegion, .sufficientElementDescription, .textClipped, .trait])
         app.buttons["Passport"].tap()
         let room = app.textFields["Where do you keep it?"]
-        room.tap(); room.typeText("Hall closet\n")
+        room.tap(); room.typeText("Hall closet › Top shelf\n")
         XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Page 1 of 4"].exists, "With a place, Siri gets a page\n\(app.debugDescription)")
         // No plan to choose here, only a line about the free plan (owner, 10 Nov).
-        XCTAssertTrue(app.staticTexts["Your first 15 things are free. You can change your plan anytime in Settings."].exists, app.debugDescription)
-        try audit(app, [.contrast, .elementDetection, .hitRegion, .sufficientElementDescription, .textClipped, .trait])
+        XCTAssertTrue(app.staticTexts["Your first 25 things are free. You can unlock more anytime in Settings."].exists, app.debugDescription)
         app.buttons["Write it down"].tap()
-        XCTAssertTrue(app.staticTexts["Reminders when you need them."].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Now try finding it."].waitForExistence(timeout: 5), app.debugDescription)
+        let search = app.textFields["onboarding.search"]
+        search.tap(); search.typeText("pas\n")
+        XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5), "The keyboard's suggestion bar would fail the audit")
+        let found = app.descendants(matching: .any)["onboarding.found"]
+        XCTAssertTrue(found.waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertTrue(found.label.contains("Passport") && found.label.contains("Hall closet › Top shelf"), found.label)
         try audit(app, [.contrast, .elementDetection, .hitRegion, .sufficientElementDescription, .textClipped, .trait])
+        app.buttons["onboarding.next"].tap()
+        XCTAssertTrue(app.staticTexts["Or just ask Siri."].waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertTrue(app.staticTexts["“Where's my passport in Hereabouts?”"].exists, app.debugDescription)
+        try audit(app, [.contrast, .elementDetection, .hitRegion, .sufficientElementDescription, .textClipped, .trait])
+        app.buttons["onboarding.next"].tap()
+        XCTAssertTrue(app.staticTexts["Reminders when you need them."].waitForExistence(timeout: 5))
+        // Off until asked for, and asked for here or later in Settings.
+        let recap = app.switches["onboarding.recap"].firstMatch, check = app.switches["onboarding.monthlyCheck"].firstMatch
+        XCTAssertEqual(recap.value as? String, "0", app.debugDescription); XCTAssertEqual(check.value as? String, "0")
+        try audit(app, [.contrast, .elementDetection, .hitRegion, .sufficientElementDescription, .textClipped, .trait])
+        let last = XCTAttachment(screenshot: app.screenshot()); last.name = "Onboarding reminders"; last.lifetime = .keepAlways; add(last)
         app.buttons["Not now"].tap()
         XCTAssertTrue(app.staticTexts["Passport"].waitForExistence(timeout: 5), app.debugDescription)
-        XCTAssertTrue(app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "My apartment")).firstMatch.exists, app.debugDescription)
+    }
+
+    /// Skipping the first thing goes straight to reminders: there is nothing to find, and no Siri phrase to offer.
+    func testOnboardingCanBeSkipped() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-AppleLanguages", "(en)", "-AppleLocale", "en_US", "--ui-test-library", UUID().uuidString, "--show-onboarding"]
+        app.launch()
+        let later = app.buttons["I'll do this later"]
+        XCTAssertTrue(later.waitForExistence(timeout: 5))
+        later.tap()
+        XCTAssertTrue(app.staticTexts["Reminders when you need them."].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Page 2 of 2"].exists, app.debugDescription)
+        XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'Siri'")).firstMatch.exists, "Nothing is written down for Siri to find")
+        app.buttons["Not now"].tap()
+        XCTAssertTrue(app.tabBars.buttons["Find"].waitForExistence(timeout: 5))
     }
 
     func testRecapStocktakeAndStillThere() throws {
@@ -137,7 +167,7 @@ import StoreKitTest
         undo.tap()
         XCTAssertTrue(app.staticTexts["All checked. Your notebook's up to date."].waitForExistence(timeout: 5), app.debugDescription)
         app.buttons["Done"].firstMatch.tap()
-        XCTAssertTrue(app.staticTexts["You're keeping up."].waitForExistence(timeout: 5), "Once read, Find keeps only the keeping-up stamp")
+        XCTAssertTrue(app.buttons["find.all"].waitForExistence(timeout: 5), "Back on Find")
         XCTAssertFalse(readIt.exists, "The recap is offered once a week")
         XCTAssertFalse(app.buttons["Start"].exists, "The stocktake is done for the month")
     }
@@ -157,6 +187,9 @@ import StoreKitTest
         person.tap(); person.typeText("Sam")
         try audit(app, [.contrast, .elementDetection, .hitRegion, .sufficientElementDescription, .textClipped, .trait])
         app.buttons["lend.save"].tap()
+        // Asking for a reminder is when the app first asks about notifications. Once answered, it never asks again.
+        let allow = XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons["Allow"]
+        if allow.waitForExistence(timeout: 3) { allow.tap() }
         let back = app.buttons["item.back"]
         XCTAssertTrue(back.waitForExistence(timeout: 5), app.debugDescription)
         XCTAssertTrue(app.staticTexts["With Sam"].exists)
@@ -173,6 +206,34 @@ import StoreKitTest
         XCTAssertTrue(app.staticTexts["Back from Sam"].exists, app.debugDescription)
     }
 
+    /// Saying where a thing already written down is offers to move it, shows both places, and saves straight from the
+    /// card. The demo's drill is lent to Sam, so the card offers "It's back" first (Dec 2026).
+    func testSayingWhereAThingAlreadyWrittenDownMovesIt() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-AppleLanguages", "(en)", "-AppleLocale", "en_US", "--ui-test-library", UUID().uuidString, "--demo-library", "--voice-transcript", "the cordless drill is back on the back wall of the garage"]
+        app.launch()
+        app.tabBars.buttons["Find"].tap()
+        let say = app.buttons["find.say"]
+        XCTAssertTrue(say.waitForExistence(timeout: 5))
+        say.tap()
+        app.buttons["voice.microphone"].tap()
+        let next = app.buttons["voice.continue"]
+        XCTAssertTrue(next.waitForExistence(timeout: 5))
+        next.tap()
+        XCTAssertTrue(app.staticTexts["Move Cordless drill here?"].waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'With Sam since'")).firstMatch.exists, "The card says it's lent")
+        XCTAssertTrue(app.buttons["voice.saveNew"].exists, "A second drill can still be written down")
+        let shot = XCTAttachment(screenshot: app.screenshot()); shot.name = "Voice move card"; shot.lifetime = .keepAlways; add(shot)
+        try audit(app, [.elementDetection, .hitRegion, .sufficientElementDescription, .trait])
+        let move = app.buttons["voice.move"]
+        XCTAssertEqual(move.label, "It's back. Put it here")
+        move.tap()
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Moved: Cordless drill'")).firstMatch.waitForExistence(timeout: 5), app.debugDescription)
+        app.buttons["voice.done"].tap()
+        app.tabBars.buttons["Lent out"].tap()
+        XCTAssertFalse(app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Cordless drill'")).firstMatch.waitForExistence(timeout: 2), "The drill is back, so it isn't lent out")
+    }
+
     func testSayingWhereFillsTheNewThing() throws {
         let app = XCUIApplication()
         app.launchArguments = ["-AppleLanguages", "(en)", "-AppleLocale", "en_US", "--ui-test-library", UUID().uuidString, "--demo-library", "--voice-transcript", "the spare charger is in the blue tin on the garage back wall"]
@@ -186,6 +247,13 @@ import StoreKitTest
         XCTAssertTrue(next.waitForExistence(timeout: 5))
         XCTAssertTrue(app.textViews["voice.text"].waitForExistence(timeout: 5) || app.textFields["voice.text"].exists)
         next.tap()
+        // The card says what will be saved, with the place it will make, before anything is saved (Dec 2026).
+        let edit = app.buttons["voice.edit"]
+        XCTAssertTrue(edit.waitForExistence(timeout: 5), app.debugDescription)
+        let card = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS 'Spare charger' AND label CONTAINS 'Garage › Back wall › Blue tin' AND label CONTAINS 'New place: Blue tin'")).firstMatch
+        XCTAssertTrue(card.exists, app.debugDescription)
+        XCTAssertTrue(app.buttons["voice.save"].isEnabled)
+        edit.tap()
         let name = app.textFields["item.name"]
         XCTAssertTrue(name.waitForExistence(timeout: 5), app.debugDescription)
         XCTAssertEqual(name.value as? String, "Spare charger")
@@ -210,6 +278,16 @@ import StoreKitTest
         XCTAssertEqual(XCTWaiter.wait(for: [chosen], timeout: 5), .completed, place.debugDescription)
         XCTAssertEqual(place.label, "Place")
         try auditPlaceRow()
+        // The tin is only made on saving: leaving without saving makes nothing.
+        app.navigationBars.buttons["Cancel"].tap()
+        XCTAssertTrue(name.waitForNonExistence(timeout: 5))
+        app.buttons["Add a thing"].tap()
+        XCTAssertTrue(place.waitForExistence(timeout: 5)); place.tap()
+        let find = app.searchFields["Find or add a place"]
+        XCTAssertTrue(find.waitForExistence(timeout: 5), app.debugDescription)
+        find.tap(); find.typeText("Blue tin")
+        XCTAssertTrue(app.buttons["place.create"].waitForExistence(timeout: 5), "There's no blue tin yet\n\(app.debugDescription)")
+        XCTAssertFalse(app.buttons["Garage › Back wall › Blue tin"].exists)
     }
 
     /// Lent out is its own tab, left of Settings (beta feedback, the owner's call, 12 Nov): what's lent, and lending something from there.
@@ -247,6 +325,8 @@ import StoreKitTest
         XCTAssertTrue(person.waitForExistence(timeout: 5), "Picking a thing goes straight to Lend it\n\(app.debugDescription)")
         person.tap(); person.typeText("Ana")
         app.buttons["lend.save"].tap()
+        let allow = XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons["Allow"]
+        if allow.waitForExistence(timeout: 3) { allow.tap() }
         XCTAssertTrue(person.waitForNonExistence(timeout: 5))
         let lentTires = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Winter tires'")).firstMatch
         XCTAssertTrue(lentTires.waitForExistence(timeout: 5), "It's on the list now\n\(app.debugDescription)")
@@ -330,15 +410,108 @@ import StoreKitTest
         app.switches["Include Tape measure"].coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
         XCTAssertEqual(save.label, "Write down 2 things")
         try audit(app, [.contrast, .elementDetection, .hitRegion, .sufficientElementDescription, .textClipped, .trait])
+        // What was corrected is still there after looking for a place.
+        func field(_ part: String) -> XCUIElement { app.textFields.matching(NSPredicate(format: "value CONTAINS %@", part)).firstMatch }
+        field("Drill").tap(); field("Drill").typeText(" 18V ") // The cursor lands at one end or the other.
+        let place = app.buttons.matching(identifier: "place.picker").element(boundBy: 1) // The first is the new thing's, underneath.
+        reveal(place, in: app); place.tap()
+        let back = app.navigationBars.buttons["Several things"].exists ? app.navigationBars.buttons["Several things"] : app.navigationBars.buttons["BackButton"]
+        XCTAssertTrue(back.waitForExistence(timeout: 5), app.debugDescription)
+        back.tap()
+        XCTAssertTrue(save.waitForExistence(timeout: 5))
+        XCTAssertTrue(field("18V").waitForExistence(timeout: 3), app.debugDescription)
+        XCTAssertEqual(save.label, "Write down 2 things", "Tape measure is still unchecked")
+        let done = app.buttons["shelf.doneTyping"]
+        if done.waitForExistence(timeout: 2) { done.tap(); XCTAssertTrue(done.waitForNonExistence(timeout: 5)) }
         save.tap()
         XCTAssertTrue(save.waitForNonExistence(timeout: 5))
         // The new-thing sheet closes after the one on top of it, a moment later on iOS 26.5 (one run in three there
         // on 2026-11-11 caught it still closing), so wait for it as a person would.
         XCTAssertTrue(app.buttons["item.save"].waitForNonExistence(timeout: 5), "The new-thing sheet closes too")
-        XCTAssertTrue(app.staticTexts["Drill"].waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS '18V'")).firstMatch.waitForExistence(timeout: 5), app.debugDescription)
         XCTAssertTrue(app.staticTexts["Spirit level"].exists)
         XCTAssertFalse(app.staticTexts["Tape measure"].exists)
         #endif
+    }
+
+    /// Everything by name: pick two, move them together, and one Undo puts both back. Then the same from the place's page,
+    /// with a thing that's lent out staying lent.
+    func testMovingSeveralThingsAtOnce() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-AppleLanguages", "(en)", "-AppleLocale", "en_US", "--ui-test-library", UUID().uuidString, "--demo-library"]
+        app.launch()
+        func thing(_ name: String) -> XCUIElement { app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", name)).firstMatch }
+        func keep(_ name: String) { let shot = XCTAttachment(screenshot: app.screenshot()); shot.name = name; shot.lifetime = .keepAlways; add(shot) }
+        let all = app.buttons["find.all"]
+        XCTAssertTrue(app.searchFields.firstMatch.waitForExistence(timeout: 5))
+        reveal(all, in: app); all.tap()
+        XCTAssertTrue(app.navigationBars["All things"].waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertEqual(app.staticTexts["all.count"].label.lowercased(), "8 things")
+        keep("All things")
+        // Measured from the design colours on 2026-12-11, light then dark: names 16.2 and 14.3:1, places and the count 5.6:1 or
+        // better, the filter 5.7 and 5.2:1. iOS 27 reports contrast here with no element, over rows behind the tab bar's glass.
+        try audit(app, [.contrast, .elementDetection, .hitRegion, .sufficientElementDescription, .textClipped, .trait], unresolvedContrast: true)
+
+        app.buttons["all.select"].tap()
+        XCTAssertTrue(app.buttons["Pick things to move"].waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertFalse(app.buttons["Pick things to move"].isEnabled)
+        thing("Rain jacket").tap(); thing("Running shoes").tap()
+        XCTAssertTrue(thing("Rain jacket").isSelected)
+        keep("Picking things")
+        app.buttons["Move 2 things"].tap()
+        let drawer = app.buttons.matching(NSPredicate(format: "label CONTAINS 'Left drawer'")).firstMatch
+        XCTAssertTrue(drawer.waitForExistence(timeout: 5), app.debugDescription)
+        drawer.tap()
+        let said = app.staticTexts["Moved 2 things to Left drawer."]
+        XCTAssertTrue(said.waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertTrue(thing("Rain jacket").label.contains("Office › Left drawer"), thing("Rain jacket").label)
+        XCTAssertTrue(app.buttons["all.select"].exists, "Picking ends once they've moved")
+        app.buttons["Undo"].tap()
+        XCTAssertTrue(said.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(thing("Rain jacket").label.contains("Hall closet"), thing("Rain jacket").label)
+        XCTAssertTrue(thing("Running shoes").label.contains("Hall closet"), thing("Running shoes").label)
+
+        // Something missing is asked about first, and saying yes still takes it to the place that was typed, made along with the move.
+        thing("Base layers").tap()
+        app.buttons["Not there"].tap()
+        XCTAssertTrue(app.staticTexts["Last in"].waitForExistence(timeout: 5), app.debugDescription)
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        app.buttons["all.select"].tap()
+        thing("Base layers").tap(); thing("Rain jacket").tap()
+        app.buttons["Move 2 things"].tap()
+        XCTAssertTrue(drawer.waitForExistence(timeout: 5), app.debugDescription)
+        let search = app.searchFields["Find or add a place"]
+        search.tap(); search.typeText("Office > Top shelf")
+        app.buttons["place.create"].tap()
+        let yes = app.buttons["Yes, move all 2"]
+        XCTAssertTrue(yes.waitForExistence(timeout: 5), app.debugDescription)
+        keep("Something missing")
+        yes.tap()
+        XCTAssertTrue(app.staticTexts["Moved 2 things to Top shelf."].waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertTrue(thing("Base layers").label.contains("Office › Top shelf"), thing("Base layers").label)
+        XCTAssertFalse(thing("Base layers").label.contains("Missing"), thing("Base layers").label)
+
+        app.buttons["all.filter"].tap()
+        app.buttons["Lent out (1)"].tap()
+        XCTAssertTrue(thing("Rain jacket").waitForNonExistence(timeout: 5))
+        XCTAssertTrue(thing("Cordless drill").exists)
+
+        app.tabBars.buttons["Places"].tap()
+        app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Office'")).firstMatch.tap()
+        let here = app.buttons["place.moveHere"]
+        XCTAssertTrue(here.waitForExistence(timeout: 5), app.debugDescription)
+        here.tap()
+        XCTAssertTrue(app.navigationBars["Move things here"].waitForExistence(timeout: 5))
+        XCTAssertFalse(thing("Ski goggles").exists && thing("Ski goggles").isEnabled, "A packed thing stays with its trip")
+        thing("Cordless drill").tap()
+        XCTAssertTrue(app.staticTexts["Cordless drill stays with Sam. Only where you keep it changes."].waitForExistence(timeout: 5), app.debugDescription)
+        // The stock search field reports "Text clipped" at larger sizes, so that check is left out here. Same colours as All things.
+        try audit(app, [.contrast, .elementDetection, .hitRegion, .sufficientElementDescription, .trait], unresolvedContrast: true)
+        keep("Move things here")
+        app.buttons["Move 1 thing"].tap()
+        XCTAssertTrue(app.staticTexts["Moved 1 thing to Office."].waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertTrue(thing("Cordless drill").label.contains("With Sam"), thing("Cordless drill").label)
     }
 
     /// Hints are cards in the list with a button that does the thing and Dismiss (owner, 14 November).
@@ -348,27 +521,7 @@ import StoreKitTest
         app.launchArguments = ["-AppleLanguages", "(en)", "-AppleLocale", "en_US", "--ui-test-library", UUID().uuidString, "--demo-library", "--show-tips"]
         app.launch()
         app.tabBars.buttons["Find"].tap()
-        let putAway = app.staticTexts["Putting things away?"]
-        XCTAssertTrue(putAway.waitForExistence(timeout: 5), app.debugDescription)
-        XCTAssertTrue(app.buttons["hint.putAway.dismiss"].exists)
-        let shot = XCTAttachment(screenshot: app.screenshot()); shot.name = "Put-away card"; shot.lifetime = .keepAlways; add(shot)
-        // Only the card is judged here; the rest of Find has its own audits. With the card above them, the place tiles
-        // sit behind the glass Add bar, where the audit measures text against the glass.
-        // The card's text, measured from the design colours on 2026-11-14: ink on the note box 13.1:1 light, 14.3:1 dark;
-        // purple ink 6.1:1 light, 7.2:1 dark. iOS 27 reports a contrast issue here with no element.
-        let card = ["Putting things away?", "Put-away mode helps you move several things to one place. You can turn it off in Find options.", "Turn on", "Dismiss"]
-        try app.performAccessibilityAudit(for: [.contrast, .elementDetection, .hitRegion, .sufficientElementDescription, .textClipped, .trait]) { issue in
-            print("AUDIT-ISSUE \(issue.auditType.rawValue) | \(issue.compactDescription) | \(issue.element?.label ?? "-") | \(issue.element?.identifier ?? "-")")
-            guard let element = issue.element else { return issue.auditType == .contrast }
-            return !element.identifier.hasPrefix("hint.") && !card.contains(element.label)
-        }
-        app.buttons["hint.putAway.action"].tap()
-        XCTAssertTrue(app.staticTexts["Choose a thing. Say where you put it."].waitForExistence(timeout: 5), "Turn on turns put-away mode on")
-        XCTAssertFalse(putAway.exists)
-        app.buttons["Find options"].tap()
-        app.buttons["Put-away mode"].tap()
-        XCTAssertTrue(app.staticTexts["Choose a thing. Say where you put it."].waitForNonExistence(timeout: 5))
-        XCTAssertFalse(putAway.exists, "Once used, it doesn't come back")
+        XCTAssertFalse(app.staticTexts["Putting things away?"].waitForExistence(timeout: 2), "Several things move together from All things or the place's page now")
 
         let search = app.searchFields.firstMatch
         search.tap(); search.typeText("Winter")
@@ -376,12 +529,59 @@ import StoreKitTest
         let moved = app.staticTexts["Moved it?"]
         XCTAssertTrue(moved.waitForExistence(timeout: 5), app.debugDescription)
         let movedShot = XCTAttachment(screenshot: app.screenshot()); movedShot.name = "Moved it card"; movedShot.lifetime = .keepAlways; add(movedShot)
+        // Ink on the note box measures 13.1:1 light and 14.3:1 dark; iOS 27 reports a contrast issue here with no element.
+        try app.performAccessibilityAudit(for: [.contrast, .elementDetection, .hitRegion, .sufficientElementDescription, .textClipped, .trait]) { issue in
+            print("AUDIT-ISSUE \(issue.auditType.rawValue) | \(issue.compactDescription) | \(issue.element?.label ?? "-") | \(issue.element?.identifier ?? "-")")
+            guard let element = issue.element else { return issue.auditType == .contrast }
+            return !element.identifier.hasPrefix("hint.") && element.label != "Moved it?"
+        }
         app.buttons["hint.move.dismiss"].tap()
         XCTAssertTrue(moved.waitForNonExistence(timeout: 5))
         app.navigationBars.buttons.firstMatch.tap()
         app.staticTexts["Winter tires"].firstMatch.tap()
         XCTAssertTrue(app.buttons["item.move"].waitForExistence(timeout: 5))
         XCTAssertFalse(moved.exists, "Dismissed, it stays gone")
+    }
+
+    /// A sentence typed as the name can become the thing and its place, and nothing changes until it's picked.
+    func testATypedSentenceBecomesAThingAndItsPlace() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-AppleLanguages", "(en)", "-AppleLocale", "en_US", "--ui-test-library", UUID().uuidString, "--demo-library"]
+        app.launch()
+        app.buttons["Add a thing"].tap()
+        let field = app.textFields["item.name"]
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        field.tap(); field.typeText("the tape is in the hall closet")
+        let reading = app.buttons["item.reading"]
+        XCTAssertTrue(reading.waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertEqual(reading.label, "Call it “Tape” and keep it in Hall closet")
+        let shot = XCTAttachment(screenshot: app.screenshot()); shot.name = "Typed sentence"; shot.lifetime = .keepAlways; add(shot)
+        XCTAssertEqual(field.value as? String, "the tape is in the hall closet")
+        reading.tap()
+        XCTAssertEqual(field.value as? String, "Tape")
+        XCTAssertTrue(reading.waitForNonExistence(timeout: 5))
+        app.buttons["item.save"].tap()
+        let tape = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Tape'")).firstMatch
+        XCTAssertTrue(tape.waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertTrue(tape.label.contains("Hall closet"), tape.label)
+    }
+
+    /// Backing up is one tap in Settings, which then says what the backup holds.
+    func testBackingUpNowSaysWhatItHolds() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-AppleLanguages", "(en)", "-AppleLocale", "en_US", "--ui-test-library", UUID().uuidString, "--demo-library"]
+        app.launch()
+        app.tabBars.buttons["Settings"].tap()
+        let now = app.buttons["settings.backUpNow"]
+        reveal(now, in: app); now.tap()
+        XCTAssertTrue(app.staticTexts["Last backup now"].waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH '8 things'")).firstMatch.exists, app.debugDescription)
+        let shot = XCTAttachment(screenshot: app.screenshot()); shot.name = "Backups in Settings"; shot.lifetime = .keepAlways; add(shot)
+        try audit(app, [.elementDetection, .hitRegion, .sufficientElementDescription, .trait])
+        openBackups(in: app)
+        let page = XCTAttachment(screenshot: app.screenshot()); page.name = "Backups and export"; page.lifetime = .keepAlways; add(page)
+        try audit(app, [.contrast, .elementDetection, .hitRegion, .sufficientElementDescription, .textClipped, .trait], unresolvedContrast: true)
     }
 
     func testAddingAndSwitchingHomes() throws {
@@ -620,6 +820,7 @@ import StoreKitTest
         XCTAssertTrue(next.waitForExistence(timeout: 5))
         pause(2.2)
         next.tap()
+        XCTAssertTrue(app.buttons["voice.edit"].waitForExistence(timeout: 5)); app.buttons["voice.edit"].tap()
         XCTAssertTrue(app.textFields["item.name"].waitForExistence(timeout: 5))
         if app.keyboards.firstMatch.exists { app.keyboards.buttons.matching(NSPredicate(format: "label IN {'return', 'Return', 'done', 'Done'}")).firstMatch.tap() }
         pause(2.4)
@@ -684,6 +885,7 @@ import StoreKitTest
         XCTAssertTrue(next.waitForExistence(timeout: 5))
         pause(1.6)
         next.tap()
+        XCTAssertTrue(app.buttons["voice.edit"].waitForExistence(timeout: 5)); app.buttons["voice.edit"].tap()
         XCTAssertTrue(app.textFields["item.name"].waitForExistence(timeout: 5))
         if app.keyboards.firstMatch.exists { app.keyboards.buttons.matching(NSPredicate(format: "label IN {'return', 'Return', 'done', 'Done'}")).firstMatch.tap() }
         pause(1.4)
@@ -721,9 +923,9 @@ import StoreKitTest
         func shot(_ name: String) throws { try app.screenshot().pngRepresentation.write(to: folder.appendingPathComponent("\(name).png")) }
         let storeKit = try openLocalStoreKit()
         defer { withExtendedLifetime(storeKit) {} }
-        let base = ["-AppleLanguages", "(en)", "-AppleLocale", "en_US", "--ui-test-library", UUID().uuidString, "--demo-library"]
-        // 2: say where it is. Voice memos may be cut for 1.0, so this file is easy to drop.
-        app.launchArguments = base + ["--voice-transcript", "the spare charger is in the blue tin on the garage back wall"]
+        func arguments(_ extra: [String]) -> [String] { ["-AppleLanguages", "(en)", "-AppleLocale", "en_US", "--ui-test-library", UUID().uuidString, "--demo-library"] + extra }
+        // 2: say where it is, with the charger not written down yet.
+        app.launchArguments = arguments(["--store-demo-before", "--voice-transcript", "The spare charger is in the blue tin on the back wall of the garage."])
         app.launch()
         // Reminders on, as a real user would have them, so Settings carries no warning badge. The permission outlasts the relaunches below.
         app.tabBars.buttons["Settings"].tap()
@@ -734,81 +936,100 @@ import StoreKitTest
             if allow.waitForExistence(timeout: 5) { allow.tap() }
             XCTAssertTrue(turnOn.waitForNonExistence(timeout: 5))
         }
-        app.tabBars.buttons["Find"].tap()
-        let say = app.buttons["find.say"]
-        XCTAssertTrue(say.waitForExistence(timeout: 5))
-        say.tap()
-        app.buttons["voice.microphone"].tap()
-        let next = app.buttons["voice.continue"]
-        XCTAssertTrue(next.waitForExistence(timeout: 5))
-        XCTAssertTrue(app.textViews["voice.text"].waitForExistence(timeout: 5) || app.textFields["voice.text"].exists)
-        try shot("review-voice-heard")
-        next.tap()
-        XCTAssertTrue(app.textFields["item.name"].waitForExistence(timeout: 5), app.debugDescription)
-        XCTAssertTrue(app.buttons["voice.newPlace"].waitForExistence(timeout: 5))
-        if app.keyboards.firstMatch.exists { app.keyboards.buttons.matching(NSPredicate(format: "label IN {'return', 'Return', 'done', 'Done'}")).firstMatch.tap() }
-        reveal(app.buttons["voice.newPlace"], in: app)
+        func sayIt(_ first: String) throws {
+            app.tabBars.buttons["Find"].tap()
+            let say = app.buttons["find.say"]
+            XCTAssertTrue(say.waitForExistence(timeout: 5))
+            say.tap()
+            app.buttons["voice.microphone"].tap()
+            let next = app.buttons["voice.continue"]
+            XCTAssertTrue(next.waitForExistence(timeout: 5))
+            XCTAssertTrue(app.textViews["voice.text"].waitForExistence(timeout: 5) || app.textFields["voice.text"].exists)
+            if !first.isEmpty { try shot(first) }
+            next.tap()
+            let card = app.buttons.matching(NSPredicate(format: "identifier IN {'voice.save', 'voice.move'}")).firstMatch
+            XCTAssertTrue(card.waitForExistence(timeout: 5), app.debugDescription)
+            sleep(1)
+        }
+        try sayIt("review-voice-heard")
+        XCTAssertTrue(app.buttons["voice.save"].exists, app.debugDescription)
+        XCTAssertFalse(app.buttons["voice.move"].exists, "The charger is new in this one")
         try shot("2-voice")
         app.terminate()
-        // 3: lending. The demo's drill was lent to Sam two evenings ago, so its history line fits the 9:41 status bar.
-        app.launchArguments = base
+        // 3: say it has moved, and the card shows both places.
+        app.launchArguments = arguments(["--store-demo", "--voice-transcript", "I moved the spare charger to the office left drawer."])
+        app.launch()
+        try sayIt("")
+        XCTAssertTrue(app.staticTexts["Move Spare charger here?"].exists, app.debugDescription)
+        XCTAssertEqual(app.buttons["voice.move"].label, "Move it")
+        try shot("3-move")
+        app.terminate()
+        // 4: lending. The demo's drill was lent to Sam two evenings ago, so its history line fits the 9:41 status bar.
+        app.launchArguments = arguments(["--store-demo"])
         app.launch()
         XCTAssertTrue(app.tabBars.buttons["Lent out"].waitForExistence(timeout: 10))
         app.tabBars.buttons["Lent out"].tap()
         app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Cordless drill'")).firstMatch.tap()
         XCTAssertTrue(app.buttons["item.back"].waitForExistence(timeout: 5), app.debugDescription)
         XCTAssertTrue(app.staticTexts["item.askBack"].waitForExistence(timeout: 5))
-        try shot("3-lending")
+        try shot("4-lending")
         app.terminate()
-        // 1, 4, 5: find, trip detail, a room with a box inside. Then the Pro screen, for the products' review screenshots.
+        // 1, 5, 6: find, trip detail, backups and privacy. Then the Unlimited screen, for the product's review screenshot.
         app.launch()
         let search = app.searchFields.firstMatch
         XCTAssertTrue(search.waitForExistence(timeout: 5))
         app.tabBars.buttons["Find"].tap()
-        search.tap(); search.typeText("running\n")
-        XCTAssertTrue(app.staticTexts["Running shoes"].firstMatch.waitForExistence(timeout: 5))
+        search.tap(); search.typeText("charger\n")
+        XCTAssertTrue(app.staticTexts["3 MATCHES"].firstMatch.waitForExistence(timeout: 5), app.debugDescription)
         XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5))
+        let first = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Spare charger'")).firstMatch
+        for other in ["Phone charger", "Travel charger"] {
+            let row = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", other)).firstMatch
+            XCTAssertTrue(row.exists, other); XCTAssertLessThan(first.frame.minY, row.frame.minY, "The spare charger comes first")
+        }
         try shot("1-find")
         app.tabBars.buttons["Trips"].tap()
-        app.staticTexts["1 of 8 packed"].tap()
+        app.staticTexts["7 of 8 packed"].tap()
         XCTAssertTrue(app.navigationBars["Ski trip"].waitForExistence(timeout: 5))
-        try shot("4-trip")
+        try shot("5-packing")
         // Leave the search field so the navigation bar's buttons come back.
         for label in ["Close", "Cancel"] where app.navigationBars.buttons[label].exists || app.buttons[label].exists {
             app.buttons[label].firstMatch.tap()
         }
-        // 5: no prices, since the English shots stand in for every country.
+        // Kept to try against the last one: a room with a box inside.
         let places = app.tabBars.buttons["Places"]
         XCTAssertTrue(places.waitForExistence(timeout: 5), app.debugDescription)
         places.tap()
         app.staticTexts["Garage"].firstMatch.tap()
         XCTAssertTrue(app.navigationBars["Garage"].waitForExistence(timeout: 5), app.debugDescription)
         XCTAssertTrue(app.staticTexts["Back wall"].firstMatch.waitForExistence(timeout: 5))
-        try shot("5-places")
+        try shot("alt-places")
         let settings = app.tabBars.buttons["Settings"]
         XCTAssertTrue(settings.waitForExistence(timeout: 5), app.debugDescription)
         settings.tap()
-        let pro = app.buttons["Hereabouts Pro"]
+        // 6: a real backup of the demo library, then the Privacy section below it. No prices, since the English shots stand in for every country.
+        reveal(app.buttons["settings.backUpNow"], in: app); app.buttons["settings.backUpNow"].tap()
+        XCTAssertTrue(app.staticTexts["Last backup now"].waitForExistence(timeout: 10), app.debugDescription)
+        app.staticTexts["Backups and export"].firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+            .press(forDuration: 0.05, thenDragTo: app.navigationBars["Settings"].coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 1)).withOffset(CGVector(dx: 0, dy: 2)), withVelocity: .slow, thenHoldForDuration: 0.5); sleep(1)
+        XCTAssertTrue(app.switches["Automatic backups"].isHittable, app.debugDescription)
+        try shot("6-private")
+        app.swipeDown(); app.swipeDown()
+        let pro = app.buttons["Hereabouts Unlimited"]
         reveal(pro, in: app); pro.tap()
-        XCTAssertTrue(app.navigationBars["Pro"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label CONTAINS '$'")).firstMatch.waitForExistence(timeout: 10), "Plans didn't load")
-        // The products' review screenshot shows the plans and their prices, so the ways to pay go to the top of the screen.
-        let ways = app.staticTexts["Three ways to pay for Pro"]
-        reveal(ways, in: app)
-        let top = app.navigationBars["Pro"].frame.maxY + 24
-        ways.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
-            .press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: app.frame.midX, dy: top)), withVelocity: .slow, thenHoldForDuration: 0.5)
-        sleep(1)
-        XCTAssertTrue(app.buttons["Try free for 1 week"].isHittable, "The trial button is on the review screenshot\n\(app.debugDescription)")
+        XCTAssertTrue(app.navigationBars["Unlimited"].waitForExistence(timeout: 5))
+        // The product's review screenshot shows the purchase and its price, which sit on the first screen.
+        XCTAssertTrue(app.buttons["unlimited.buy"].waitForExistence(timeout: 10), "The purchase didn't load")
+        XCTAssertTrue(app.buttons["unlimited.buy"].isHittable, "The purchase button is on the review screenshot\n\(app.debugDescription)")
         try shot("review-pro")
         // Design review: the grouped lists and forms, which change the most between light and dark.
-        app.navigationBars["Pro"].buttons["Settings"].tap()
+        app.navigationBars["Unlimited"].buttons["Settings"].tap()
         try shot("review-settings")
-        let leaving = app.buttons["settings.leaving"]
-        reveal(leaving, in: app); leaving.tap()
-        XCTAssertTrue(app.navigationBars["Leaving"].waitForExistence(timeout: 5))
-        try shot("review-leaving")
-        app.navigationBars["Leaving"].buttons["Settings"].tap()
+        let backups = app.buttons["settings.backups"]
+        reveal(backups, in: app); backups.tap()
+        XCTAssertTrue(app.navigationBars["Backups and export"].waitForExistence(timeout: 5))
+        try shot("review-backups")
+        app.navigationBars["Backups and export"].buttons["Settings"].tap()
         app.tabBars.buttons["Find"].tap()
         app.tabBars.buttons["Places"].tap()
         try shot("review-places")
@@ -834,7 +1055,7 @@ import StoreKitTest
         XCTAssertTrue(app.navigationBars["Ski trip"].waitForExistence(timeout: 5))
         try shot("review-kit")
         app.navigationBars.buttons.element(boundBy: 0).tap()
-        app.staticTexts["1 of 8 packed"].tap()
+        app.staticTexts["7 of 8 packed"].tap()
         XCTAssertTrue(app.navigationBars["Ski trip"].waitForExistence(timeout: 5))
         try shot("review-trip")
     }
@@ -853,12 +1074,9 @@ import StoreKitTest
         app.launchArguments = ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
         app.launch()
         // 1. Skip the introduction.
-        let open = app.buttons["Open your notebook"]
-        XCTAssertTrue(open.waitForExistence(timeout: 10), app.debugDescription)
-        try shot("1-introduction")
-        open.tap()
         let later = app.buttons["I'll do this later"]
-        XCTAssertTrue(later.waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertTrue(later.waitForExistence(timeout: 10), app.debugDescription)
+        try shot("1-introduction")
         later.tap()
         let notNow = app.buttons["Not now"]
         XCTAssertTrue(notNow.waitForExistence(timeout: 5), app.debugDescription)
@@ -872,22 +1090,21 @@ import StoreKitTest
         let siriDelay = Date().timeIntervalSince(findStart)
         print("M45 Siri tip text \(siriShown ? "appeared" : "did not appear") after \(String(format: "%.1f", siriDelay)) s")
         try shot("2b-find-siri-tip")
-        // 2. Settings, then Pro.
+        // 2. Settings, then Unlimited.
         app.tabBars.buttons["Settings"].tap()
         try shot("2-settings")
-        let pro = app.buttons["Hereabouts Pro"]
+        let pro = app.buttons["Hereabouts Unlimited"]
         reveal(pro, in: app); pro.tap()
-        XCTAssertTrue(app.navigationBars["Pro"].waitForExistence(timeout: 5), app.debugDescription)
-        // Each plan is a button whose label starts with its name, as in testSettingsExportsAndProAreReachable.
-        let plans = ["Yearly", "Monthly", "Lifetime"].map { app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", $0)).firstMatch }
-        XCTAssertTrue(plans[0].waitForExistence(timeout: 20), app.debugDescription)
-        for plan in plans { XCTAssertTrue(plan.exists, "\(plan) is missing\n\(app.debugDescription)") }
-        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label == 'Try free for 1 week' OR label BEGINSWITH 'Subscribe for'")).firstMatch.exists, "No trial button\n\(app.debugDescription)")
-        try shot("3-pro")
-        app.navigationBars["Pro"].buttons["Settings"].tap()
-        // 3. Add things one at a time until there are 15.
+        XCTAssertTrue(app.navigationBars["Unlimited"].waitForExistence(timeout: 5), app.debugDescription)
+        // One purchase, priced by the App Store, and no subscription to choose.
+        XCTAssertTrue(app.buttons["unlimited.buy"].waitForExistence(timeout: 20), app.debugDescription)
+        XCTAssertTrue(app.buttons["unlimited.restore"].exists)
+        try shot("3-unlimited")
+        app.navigationBars["Unlimited"].buttons["Settings"].tap()
+        // 3. Add things one at a time until the free notebook is full.
         app.tabBars.buttons["Find"].tap()
-        for number in 1...15 {
+        let free = 25
+        for number in 1...free {
             let add = app.buttons["Add a thing"]
             XCTAssertTrue(add.waitForExistence(timeout: 5), "Thing \(number): no add button\n\(app.debugDescription)")
             add.tap()
@@ -899,16 +1116,17 @@ import StoreKitTest
             app.buttons["item.save"].tap()
             XCTAssertTrue(name.waitForNonExistence(timeout: 5), "Thing \(number) did not save\n\(app.debugDescription)")
         }
-        try shot("4-fifteen-things")
-        // 4. The 16th opens the paywall instead of saving.
+        try shot("4-free-notebook-full")
+        // 4. One more opens the paywall instead of saving, and says why.
         app.buttons["Add a thing"].tap()
         let name = app.textFields["item.name"]
         XCTAssertTrue(name.waitForExistence(timeout: 5), app.debugDescription)
-        name.tap(); name.typeText("Walkthrough thing 16")
+        name.tap(); name.typeText("Walkthrough thing \(free + 1)")
         app.buttons["item.save"].tap()
-        XCTAssertTrue(app.navigationBars["Pro"].waitForExistence(timeout: 5), "The 16th thing did not open the paywall\n\(app.debugDescription)")
-        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Yearly'")).firstMatch.waitForExistence(timeout: 20), app.debugDescription)
-        try shot("5-paywall-on-16th")
+        XCTAssertTrue(app.navigationBars["Unlimited"].waitForExistence(timeout: 5), "One more thing did not open the paywall\n\(app.debugDescription)")
+        XCTAssertTrue(app.staticTexts["You've written down \(free) things, as many as the free notebook holds."].exists, app.debugDescription)
+        XCTAssertTrue(app.buttons["unlimited.buy"].waitForExistence(timeout: 20), app.debugDescription)
+        try shot("5-paywall-when-full")
     }
 
     func testLaunchTabsContrastAndClippingWithoutChangingTextSize() throws {
@@ -926,7 +1144,7 @@ import StoreKitTest
         }
         app.tabBars.buttons["Find"].tap()
         app.tabBars.buttons["Settings"].tap()
-        openLeaving(in: app)
+        openBackups(in: app)
         reveal(app.buttons["Restore from a backup"], in: app)
         let backup = XCTAttachment(screenshot: app.screenshot())
         backup.name = "Contrast and clipping audit Restore"
@@ -960,18 +1178,18 @@ import StoreKitTest
         }
         app.tabBars.buttons["Find"].tap()
         app.tabBars.buttons["Settings"].tap()
-        let pro = app.buttons["Hereabouts Pro"]
+        let pro = app.buttons["Hereabouts Unlimited"]
         reveal(pro, in: app); pro.tap()
-        recordTypography(app, labels: ["Hereabouts Pro"], name: "Pro")
-        reveal(app.buttons["Restore purchases"], in: app)
+        recordTypography(app, labels: ["Make room for everything."], name: "Unlimited")
+        reveal(app.buttons["Restore purchase"], in: app)
         let paywall = XCTAttachment(screenshot: app.screenshot())
-        paywall.name = "Typography audit Pro"; paywall.lifetime = .keepAlways; add(paywall)
-        // With the plans loaded (iOS 27) the audit reports contrast with no element, up to five times. Checked by eye
-        // on 2026-11-07 on the screenshot above: plan names and the button are ink or white on purple at 7:1 or better,
-        // detail lines are pencil (#655C7A) on paper (#F6F1E9) at 5.55:1, and the stamps are purple on paper.
+        paywall.name = "Typography audit Unlimited"; paywall.lifetime = .keepAlways; add(paywall)
+        // The audit can report contrast with no element on this screen. Checked by eye on the screenshot above (Dec 2026):
+        // the headline and benefits are ink on paper, the button white on purple, captions pencil (#655C7A) on paper
+        // (#F6F1E9) at 5.55:1, and the stamp purple on paper.
         try audit(app, [.contrast, .dynamicType, .textClipped], unresolvedContrast: true)
-        app.navigationBars["Pro"].buttons["Settings"].tap()
-        openLeaving(in: app)
+        app.navigationBars["Unlimited"].buttons["Settings"].tap()
+        openBackups(in: app)
         recordTypography(app, labels: ["Restore from a backup"], name: "Backup")
         reveal(app.buttons["Back up everything"], in: app)
         let settings = XCTAttachment(screenshot: app.screenshot())
@@ -1032,6 +1250,9 @@ import StoreKitTest
             // #241B3D on paper #F6F1E9, 14.38:1; "Never renews." and the line about sharing a notebook are pencil
             // #655C7A on paper, 5.55:1. Only contrast, only text, only below iOS 27, only where the reports with no
             // element are already accepted.
+            // The line of a list that shows through the tab bar's glass. It scrolls clear of it, and is measured there.
+            if unresolvedContrast, issue.auditType == .contrast, element.elementType == .staticText,
+               app.tabBars.firstMatch.exists, app.tabBars.firstMatch.frame.intersects(element.frame) { return true }
             if #unavailable(iOS 27) {
                 if unresolvedContrast, issue.auditType == .contrast, element.elementType == .staticText { return true }
             }
@@ -1050,15 +1271,15 @@ import StoreKitTest
             // just under the bar and the audit samples it against the bar's scroll-edge band, as on Pro below.
             if issue.auditType == .contrast, element.elementType == .staticText, let bar = app.navigationBars.allElementsBoundByIndex.first(where: \.isHittable),
                element.frame.minY >= bar.frame.maxY, element.frame.minY < bar.frame.maxY + 24 { return true }
-            if issue.auditType == .contrast, app.navigationBars["Pro"].isHittable {
-                // Inspected rendered Pro labels on 2026-10-09. Flat glyph/background pixels measure
-                // 14.38:1 (Packing kits), 5.55:1 (unavailable message), 5.65:1 (Restore purchases).
-                // The pricing sentence is the same pencil (#655C7A) on paper (#F6F1E9) pair, 5.55:1.
+            if issue.auditType == .contrast, app.navigationBars["Unlimited"].isHittable {
+                // Inspected rendered Pro labels on 2026-10-09, the same pairs on the Unlimited screen since Dec 2026. Flat
+                // glyph/background pixels measure 14.38:1 (Packing kits), 5.55:1 (unavailable message), 5.65:1 (Restore).
+                // Captions are the same pencil (#655C7A) on paper (#F6F1E9) pair, 5.55:1.
                 // After scrolling to Restore, text that has slid into the bar's scroll-edge band
                 // (bar 78–132, text from 133 on iPhone 17) is sampled against the blurred edge. Only text
                 // starting within 24 points of the bar is exempt; it is ordinary text once scrolled back.
-                if element.frame.minY < app.navigationBars["Pro"].frame.maxY + 24 { return true }
-                if ["Packing kits", "Pro isn't available to buy right now. Try again later.", "Restore purchases"].contains(element.label) { return true }
+                if element.frame.minY < app.navigationBars["Unlimited"].frame.maxY + 24 { return true }
+                if ["Packing kits", "Unlimited isn't available to buy right now. Check your connection and try again.", "Restore purchase"].contains(element.label) { return true }
                 if element.label == "Write down as many things as you need." { return true }
             }
             // Verified by hand on 2026-10-09: this sentence is ink (#2A2140) on a white card, about 15:1,
@@ -1192,7 +1413,7 @@ import StoreKitTest
         app.buttons["item.save"].tap()
         XCTAssertTrue(app.staticTexts[name].waitForExistence(timeout: 5))
         app.tabBars.buttons["Settings"].tap()
-        openLeaving(in: app)
+        openBackups(in: app)
         let export = app.buttons["Back up everything"]
         reveal(export, in: app); export.tap()
         XCTAssertTrue(app.buttons["Save"].waitForExistence(timeout: 10), app.debugDescription)
@@ -1210,7 +1431,7 @@ import StoreKitTest
         app.launch()
         XCTAssertFalse(app.staticTexts[name].exists)
         app.tabBars.buttons["Settings"].tap()
-        openLeaving(in: app)
+        openBackups(in: app)
         let chooseBackup = app.buttons["Restore from a backup"]
         reveal(chooseBackup, in: app); chooseBackup.tap()
         // Every run leaves a backup in On My iPhone, so this one can sort out of view. Search for it, as the PDF test does.
@@ -1220,7 +1441,7 @@ import StoreKitTest
         XCTAssertTrue(confirmation.waitForExistence(timeout: 5), app.debugDescription)
         XCTAssertTrue(confirmation.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "1 thing, saved")).firstMatch.exists)
         confirmation.buttons["Restore"].tap()
-        app.navigationBars["Leaving"].buttons["Settings"].tap()
+        app.navigationBars["Backups and export"].buttons["Settings"].tap()
         app.tabBars.buttons["Find"].tap()
         XCTAssertTrue(app.staticTexts[name].waitForExistence(timeout: 5), app.debugDescription)
         app.terminate(); app.launch()
@@ -1232,10 +1453,10 @@ import StoreKitTest
         #endif
     }
 
-    private func openLeaving(in app: XCUIApplication) {
-        let leaving = app.buttons["settings.leaving"]
-        reveal(leaving, in: app); leaving.tap()
-        XCTAssertTrue(app.navigationBars["Leaving"].waitForExistence(timeout: 5))
+    private func openBackups(in app: XCUIApplication) {
+        let backups = app.buttons["settings.backups"]
+        reveal(backups, in: app); backups.tap()
+        XCTAssertTrue(app.navigationBars["Backups and export"].waitForExistence(timeout: 5))
     }
 
     /// Searches the Files picker and returns its result cells. The results sit over the folder the picker opened in,
@@ -1311,11 +1532,15 @@ import StoreKitTest
             if issue.auditType == .textClipped, let element = issue.element, element.frame.minX < 40, element.frame.maxX < 450 { return true }
             // The same for a row's name beside its leader or symbol ("Hall closet" on Find, "Acknowledgments" in Settings, whole in
             // ipad13-portrait-find.png and the Settings shot; "Lent out" beside its count in the sidebar, whole in xl-find and in
-            // the audit's own element picture, 12 Nov). Matched by label so that every other clipped text still fails.
-            if issue.auditType == .textClipped, ["Hall closet", "Acknowledgments", "Lent out"].contains(issue.element?.label ?? "") { return true }
+            // the audit's own element picture, 12 Nov; "All things" the same way, 11 Dec). Matched by label so that every other
+            // clipped text still fails.
+            if issue.auditType == .textClipped, ["Hall closet", "Acknowledgments", "Lent out", "All things"].contains(issue.element?.label ?? "") { return true }
             // The Settings footer is set in the notebook caption face, which scales (relativeTo: .footnote), and it does grow
-            // at this size; the audit calls it "partially unsupported" all the same. Only this footer is excused.
+            // at this size; the audit calls it "partially unsupported" all the same. Since the plan row above was renamed
+            // (Unlimited, Dec 2026) it names the toggle above the footer instead, though that row draws the same and is whole
+            // in the audit's own picture. Only these two Reminders lines are excused.
             if issue.auditType == .dynamicType, (issue.element?.label ?? "").hasPrefix("Anyone who sees your Lock Screen") { return true }
+            if issue.auditType == .dynamicType, issue.element?.label == "Monthly check" { return true }
             // And an element-less one, as with elementDetection above: nothing is named, so nothing can be fixed.
             if issue.auditType == .textClipped, issue.element == nil { return true }
             return false
@@ -1577,6 +1802,36 @@ import StoreKitTest
         XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Cordless drill'")).firstMatch.waitForExistence(timeout: 5), "...and is in the Bedroom")
     }
 
+    /// All things has its own row in the sidebar. What's picked there moves together when one of them is dragged.
+    func testDraggingSeveralThingsFromAllThings() throws {
+        let app = try launch(.landscapeLeft)
+        showSidebar(app)
+        openSection("All things", in: app)
+        func thing(_ name: String) -> XCUIElement { app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", name)).firstMatch }
+        XCTAssertTrue(thing("Rain jacket").waitForExistence(timeout: 5), app.debugDescription)
+        thing("Rain jacket").tap()
+        XCTAssertTrue(app.buttons["item.move"].waitForExistence(timeout: 5), "It opens beside the list")
+        let shot = XCTAttachment(screenshot: app.screenshot()); shot.name = "All things, wide"; shot.lifetime = .keepAlways; add(shot)
+        app.buttons["all.select"].tap()
+        thing("Base layers").tap(); thing("Rain jacket").tap()
+        XCTAssertTrue(app.buttons["Move 2 things"].waitForExistence(timeout: 5), app.debugDescription)
+        thing("Rain jacket").press(forDuration: 1.0, thenDragTo: row("Garage", app), withVelocity: .slow, thenHoldForDuration: 1.0)
+        XCTAssertTrue(app.staticTexts["Moved 2 things to Garage."].waitForExistence(timeout: 8), app.debugDescription)
+        app.buttons["Undo"].tap()
+        XCTAssertTrue(app.staticTexts["Moved 2 things to Garage."].waitForNonExistence(timeout: 5))
+        XCTAssertTrue(thing("Base layers").label.contains("Drawer 3"), thing("Base layers").label)
+        // Archived in the column beside while it's picked: the move can go on without it, but not without saying so.
+        app.buttons["all.select"].tap()
+        thing("Base layers").tap(); thing("Rain jacket").tap()
+        app.buttons["Archive this thing"].firstMatch.tap()
+        let left = app.staticTexts["1 thing you picked can't move now, so it's left out."]
+        XCTAssertTrue(left.waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertTrue(app.buttons["Move 1 thing"].exists)
+        let bar = XCTAttachment(screenshot: app.screenshot()); bar.name = "One left out"; bar.lifetime = .keepAlways; add(bar)
+        app.buttons["pick.clear"].tap()
+        XCTAssertTrue(left.waitForNonExistence(timeout: 5))
+    }
+
     // MARK: M65 fixes: leaving a Settings page, and links
 
     /// Opens a page in Settings by the identifier of its row, scrolling to it.
@@ -1766,7 +2021,75 @@ import StoreKitTest
         XCTAssertEqual(app.state, .runningForeground)
     }
 
-    /// Store screenshots for the iPad 13-inch and the Duo's inner screen, upright, from the demo library. Runs only when asked:
+    /// The iPad's six store screenshots, on its side so the wide layout shows. Runs only when asked:
+    /// `TEST_RUNNER_STORE_SHOTS=<folder> xcodebuild … -only-testing:LocaliserUITests/LocaliserWideUITests/testIPadStoreScreenshots test`
+    func testIPadStoreScreenshots() throws {
+        guard let path = ProcessInfo.processInfo.environment["STORE_SHOTS"], !path.isEmpty else { throw XCTSkip("Set TEST_RUNNER_STORE_SHOTS to a folder to take store screenshots") }
+        let folder = URL(fileURLWithPath: path)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        // The app's own screenshot is cut off on its side, so take the whole screen and draw it the right way up.
+        func shot(_ app: XCUIApplication, _ name: String) throws {
+            sleep(1)
+            let screen = XCUIScreen.main.screenshot().image, format = UIGraphicsImageRendererFormat()
+            format.scale = screen.scale; format.opaque = true
+            try UIGraphicsImageRenderer(size: screen.size, format: format).pngData { _ in screen.draw(at: .zero) }.write(to: folder.appendingPathComponent("\(name).png"))
+        }
+        func row(_ name: String, _ app: XCUIApplication) -> XCUIElement { app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", name)).firstMatch }
+        // 3: say it has moved, over the room it's in.
+        var app = try launch(.landscapeLeft, extra: ["--store-demo", "--voice-transcript", "I moved the spare charger to the office left drawer."])
+        openSection("Settings", in: app)
+        let turnOn = app.buttons["Turn on reminders"]
+        if turnOn.waitForExistence(timeout: 5) {
+            turnOn.tap()
+            let allow = XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons["Allow"]
+            if allow.waitForExistence(timeout: 5) { allow.tap() }
+            XCTAssertTrue(turnOn.waitForNonExistence(timeout: 5))
+        }
+        openSection("Find", in: app)
+        let say = app.buttons["find.say"]
+        XCTAssertTrue(say.waitForExistence(timeout: 5)); say.tap()
+        app.buttons["voice.microphone"].tap()
+        XCTAssertTrue(app.buttons["voice.continue"].waitForExistence(timeout: 5)); app.buttons["voice.continue"].tap()
+        XCTAssertTrue(app.staticTexts["Move Spare charger here?"].waitForExistence(timeout: 5), app.debugDescription)
+        try shot(app, "3-move")
+        app.terminate()
+        // 1 and 4: the garage, its things, and one of them open beside the list.
+        app = try launch(.landscapeLeft, extra: ["--store-demo", "--second-home"])
+        openSection("Garage", in: app)
+        XCTAssertTrue(app.staticTexts["Back wall"].firstMatch.waitForExistence(timeout: 5), app.debugDescription)
+        row("Spare charger", app).tap()
+        XCTAssertTrue(app.buttons["item.move"].waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertTrue(row("Tape measure", app).exists, "The list stays beside the thing")
+        try shot(app, "1-places")
+        row("Cordless drill", app).tap()
+        XCTAssertTrue(app.staticTexts["item.askBack"].waitForExistence(timeout: 5), app.debugDescription)
+        try shot(app, "4-lending")
+        // 2: every home at once, with this home's first.
+        openSection("Find", in: app)
+        let search = app.searchFields.firstMatch
+        XCTAssertTrue(search.waitForExistence(timeout: 5)); search.tap(); search.typeText("charger\n")
+        XCTAssertTrue(app.staticTexts["4 MATCHES"].firstMatch.waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertTrue(row("Camera charger", app).label.contains("Cabin"), row("Camera charger", app).label)
+        XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5))
+        try shot(app, "2-find")
+        // 5: what's left on one side, what's packed on the other.
+        openSection("Trips", in: app)
+        app.staticTexts["7 of 8 packed"].firstMatch.tap()
+        XCTAssertTrue(app.navigationBars["Ski trip"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Still to pack"].exists, app.debugDescription)
+        try shot(app, "5-packing")
+        // 6: backups and privacy.
+        openSection("Settings", in: app)
+        let now = app.buttons["settings.backUpNow"]
+        for _ in 0..<4 where !(now.exists && now.isHittable) { app.swipeUp(velocity: .slow) }
+        now.tap()
+        XCTAssertTrue(app.staticTexts["Last backup now"].waitForExistence(timeout: 10), app.debugDescription)
+        app.staticTexts["Backups and export"].firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+            .press(forDuration: 0.05, thenDragTo: app.navigationBars["Settings"].coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 1)).withOffset(CGVector(dx: 0, dy: 2)), withVelocity: .slow, thenHoldForDuration: 0.5)
+        try shot(app, "6-private")
+    }
+
+    /// Store screenshots for the Duo's inner screen, upright, from the demo library. Runs only when asked:
     /// `TEST_RUNNER_STORE_SHOTS=<folder> xcodebuild … -only-testing:LocaliserUITests/LocaliserWideUITests/testWideStoreScreenshots test`
     func testWideStoreScreenshots() throws {
         guard let path = ProcessInfo.processInfo.environment["STORE_SHOTS"], !path.isEmpty else { throw XCTSkip("Set TEST_RUNNER_STORE_SHOTS to a folder to take store screenshots") }
@@ -1803,6 +2126,7 @@ import StoreKitTest
         let next = app.buttons["voice.continue"]
         XCTAssertTrue(next.waitForExistence(timeout: 5))
         next.tap()
+        XCTAssertTrue(app.buttons["voice.edit"].waitForExistence(timeout: 5), app.debugDescription); app.buttons["voice.edit"].tap()
         XCTAssertTrue(app.textFields["item.name"].waitForExistence(timeout: 5), app.debugDescription)
         XCTAssertTrue(app.buttons["voice.newPlace"].waitForExistence(timeout: 5))
         // A simulator's first keyboard can show a one-time slide-to-type tip over the sheet; close it first.
@@ -1840,16 +2164,16 @@ import StoreKitTest
         XCTAssertTrue(app.staticTexts["Back wall"].firstMatch.waitForExistence(timeout: 5), app.debugDescription)
         sleep(1)
         try store(app, "5-places")
-        // The Pro screen, to check its wide layout. Not for the store: the English shots stand in for every country, and it shows prices.
+        // The Unlimited screen, to check its wide layout. Not for the store: the English shots stand in for every country, and it shows prices.
         openSection("Settings", in: app)
-        let pro = app.buttons["Hereabouts Pro"]
+        let pro = app.buttons["Hereabouts Unlimited"]
         XCTAssertTrue(pro.waitForExistence(timeout: 5), app.debugDescription); pro.tap()
-        XCTAssertTrue(app.staticTexts["Free and Pro"].waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertTrue(app.staticTexts["Make room for everything."].waitForExistence(timeout: 5), app.debugDescription)
         sleep(2)
         try store(app, "review-pro")
         // On the Duo's inner screen a swipe on the app's own frame lands elsewhere, so drag headings up to the bar instead.
-        let bar = app.navigationBars["Pro"]
-        for label in ["Free and Pro", "Three ways to pay for Pro"] {
+        let bar = app.navigationBars["Unlimited"]
+        for label in ["Pay once. No subscription.", "Free and Unlimited"] {
             let heading = app.staticTexts[label]
             if heading.exists && heading.isHittable { heading.press(forDuration: 0.05, thenDragTo: bar, withVelocity: .slow, thenHoldForDuration: 0.3) }
         }
