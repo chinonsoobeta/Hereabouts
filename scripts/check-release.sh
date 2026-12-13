@@ -4,7 +4,7 @@
 #   scripts/check-release.sh                 checks the repository
 #   scripts/check-release.sh path/to/X.app   checks a built app, plus the source settings it was built from
 #
-# Fails unless: the free plan holds 15 things and 1 packing kit, the App Group matches project.yml,
+# Fails unless: the free plan holds 25 things and 1 packing kit, the App Group matches project.yml,
 # every bundle (the app and each extension) carries a PrivacyInfo.xcprivacy, and the licence texts
 # for both typefaces (Atkinson Hyperlegible and Fraunces) are present, the app is built for iPhone and iPad,
 # and the app is named Hereabouts in every language.
@@ -13,7 +13,7 @@ set -u
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 APP="${1:-}"
-WANT_THINGS=15
+WANT_THINGS=25
 WANT_KITS=1
 failures=0
 
