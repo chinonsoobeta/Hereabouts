@@ -2,7 +2,7 @@
 
 ## For Hereabouts Unlimited (drafted December 2026, not in the store)
 
-Six iPhone and six iPad images, each a real screen on paper with a headline above it. They need the Unlimited build, so they go live with it and not before. They're in `Unlimited/iPhone-6.9/` and `Unlimited/iPad-13/`. The files in the other folders are still what's in the store.
+Six iPhone and six iPad images, each a real screen on paper with a headline above it. They need the Unlimited build, so they go live with it and not before. They're in `Unlimited/iPhone-6.9/` and `Unlimited/iPad-13/`. The files in the other folders are still what's in the store. `Review/unlimited.png` is the purchase's review screenshot for App Review: the Unlimited screen in light mode on the iPhone 18 Pro Max simulator, with the price from the local StoreKit file.
 
 Use `--store-demo` with the demo library for three chargers, a blue tin on the garage's back wall and a trip that's nearly packed. For the iPhone voice shot, use `--store-demo-before` instead so the spare charger is new. For the iPad search shot, add `--second-home` for a fourth charger at the cabin. Both screenshot tests set these arguments for you. Use `compose.swift` to add the paper, headline and marigold marks. If it can't find the words to mark in a picture, it stops.
 
